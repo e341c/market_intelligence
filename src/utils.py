@@ -205,3 +205,240 @@ def plot_column(df: pd.DataFrame, col_name: str, figsize=(15, 6),
     # Подгоняем отступы, чтобы подписи не обрезались
     fig.tight_layout()
     return fig, ax
+
+
+import numpy as np
+import pandas as pd
+import torch
+import matplotlib.pyplot as plt
+
+# ============================================================
+# КОНСТАНТЫ
+# ============================================================
+
+# Малая константа, чтобы не делить на ноль и не брать log(0)
+EPS = 1e-12
+
+# Размер батча при инференсе (ограничивает память GPU)
+BATCH_SIZE = 8192
+
+# Устройство, на котором считается модель
+DEVICE = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+
+# Порог "попадания": прогноз считается верным, если min(y_hat, y) / max(y_hat, y) >= THRESHOLD
+# 0.5 значит "прогноз отличается от факта не более чем в 2 раза"
+THRESHOLD = 0.7
+
+# Шаг equity за промах: -THRESHOLD / (1 - THRESHOLD)
+# Для порога p кривая в среднем плоская при hit rate = p: p * (+1) + (1 - p) * MISS_PENALTY = 0
+HIT_REWARD = 1.0
+MISS_PENALTY = -THRESHOLD / (1.0 - THRESHOLD)
+
+# Окно (в строках) для скользящих величин на графиках
+WINDOW = 200
+
+# На сколько равных частей делить выборку, чтобы увидеть деградацию во времени
+N_CHUNKS = 5
+
+# Нижняя граница значений волатильности: защита от log(0) и log(отрицательного)
+FLOOR = 1e-8
+
+# ============================================================
+# ФУНКЦИИ
+# ============================================================
+
+def predict(model, X, batch_size=BATCH_SIZE):
+    """Считает предсказания модели батчами и возвращает numpy-массив формы (N, число таргетов)."""
+    # Выключаем dropout / batchnorm-обновления
+    model.eval()
+    outputs = []
+    # no_grad: не строим граф градиентов, экономим память и время
+    with torch.no_grad():
+        for i in range(0, len(X), batch_size):
+            xb = X[i:i + batch_size].to(DEVICE)
+            outputs.append(model(xb).detach().cpu())
+    return torch.cat(outputs).numpy()
+
+
+def ratio_score(y_hat, y):
+    """Score в [0, 1]: min(y_hat, y) / max(y_hat, y). 1 = точное попадание, 0.5 = ошибка в 2 раза."""
+    y_hat = np.asarray(y_hat, dtype=np.float64)
+    y = np.asarray(y, dtype=np.float64)
+    return np.minimum(y_hat, y) / (np.maximum(y_hat, y) + EPS)
+
+
+def log_ratio(y_hat, y):
+    """Знаковая лог-ошибка log(y_hat / y). Отрицательные и нулевые прогнозы обрезаются до FLOOR,
+    поэтому они дают большой, но конечный штраф вместо NaN."""
+    y_hat = np.asarray(y_hat, dtype=np.float64)
+    y = np.asarray(y, dtype=np.float64)
+    # Обрезка снизу: log определён только для положительных значений
+    return np.log(np.maximum(y_hat, FLOOR) / np.maximum(y, FLOOR))
+
+
+def equity_curve(hit):
+    """Кривая score equity: накопленная сумма шагов (+1 за попадание, MISS_PENALTY за промах)."""
+    # Шаг по каждой строке
+    step = np.where(hit == 1, HIT_REWARD, MISS_PENALTY)
+    # Накопленная сумма шагов
+    return np.cumsum(step)
+
+
+def hit_rate_ci(hit, step):
+    """Hit rate на неперекрывающихся строках и 95% доверительный интервал.
+    step = горизонт таргета: берём каждую step-ю строку, чтобы окна таргета не пересекались."""
+    # Прореженная выборка (почти независимые наблюдения)
+    sub = np.asarray(hit)[::step]
+    n = len(sub)
+    # Доля попаданий p
+    p = sub.mean()
+    # Стандартная ошибка доли: sqrt(p * (1 - p) / n); 95% интервал = ± 1.96 * se
+    se = np.sqrt(p * (1 - p) / max(n, 1))
+    return p * 100, 1.96 * se * 100, n
+
+
+def regression_metrics(y_hat, y):
+    """Набор метрик для одного прогноза против факта. Возвращает словарь."""
+    y_hat = np.asarray(y_hat, dtype=np.float64)
+    y = np.asarray(y, dtype=np.float64)
+
+    # MAE = mean(|y_hat - y|): средняя абсолютная ошибка в единицах волатильности
+    mae = np.mean(np.abs(y_hat - y))
+    # RMSE = sqrt(mean((y_hat - y)^2)): сильнее штрафует большие промахи
+    rmse = np.sqrt(np.mean((y_hat - y) ** 2))
+    # R^2 = 1 - SS_res / SS_tot: доля объяснённой дисперсии (< 0 значит хуже, чем константа-среднее)
+    ss_res = np.sum((y - y_hat) ** 2)
+    ss_tot = np.sum((y - y.mean()) ** 2)
+    r2 = 1.0 - ss_res / (ss_tot + EPS)
+
+    # Лог-ошибка по строкам: log(y_hat / y)
+    lr = log_ratio(y_hat, y)
+    # LogMAE = mean(|log(y_hat / y)|): средняя ошибка в "разах" (0.3 ≈ ошибка в e^0.3 ≈ 1.35 раза)
+    log_mae = np.mean(np.abs(lr))
+    # Смещение = median(log(y_hat / y)): < 0 систематическое занижение, > 0 завышение
+    log_bias = np.median(lr)
+
+    # Hit = score >= THRESHOLD
+    hit = (ratio_score(y_hat, y) >= THRESHOLD).astype(int)
+
+    # Spearman = корреляция рангов y_hat и y: умеет ли модель хотя бы упорядочивать периоды по волатильности
+    # Spearman = корреляция Пирсона по рангам; если прогноз константа, корреляция не определена -> NaN без предупреждения
+    if np.ptp(y_hat) == 0 or np.ptp(y) == 0:
+        spearman = np.nan
+    else:
+        spearman = np.corrcoef(pd.Series(y_hat).rank(), pd.Series(y).rank())[0, 1]
+
+    # Доля прогнозов <= 0: для волатильности это невозможные значения (признак сломанной модели)
+    neg_share = np.mean(y_hat <= 0) * 100
+
+    return {
+        'MAE': mae, 'RMSE': rmse, 'R2': r2,
+        'LogMAE': log_mae, 'LogBias': log_bias,
+        'Spearman': spearman, 'Hit%': hit.mean() * 100,
+    }
+
+
+def evaluate_split(model, X, y, df, split_name, train_median, target, baseline_feature, horizon):
+    """Оценка модели на одной выборке (val или test).
+    Возвращает: summary - таблицу метрик, details - словарь {таргет: DataFrame для графиков}."""
+    # Предсказания и факт: (N, 4) numpy
+    y_hat_all = predict(model, X)
+    y_all = y.detach().cpu().numpy()
+
+    rows = []       # строки итоговой таблицы
+    details = {}    # данные для графиков по каждому таргету
+
+    for j, t in enumerate(target):
+        y_hat = y_hat_all[:, j]                          # прогноз модели по таргету j
+        y_true = y_all[:, j]                             # факт по таргету j
+        base = df[baseline_feature[t]].to_numpy()        # бейзлайн: прошлая волатильность за тот же горизонт
+        const = np.full_like(y_true, train_median[j])    # бейзлайн: константа = медиана y на train
+
+        # Метрики для трёх "прогнозистов" на одних и тех же строках
+        preds = {'model': y_hat, 'persist': base, 'const': const}
+        metrics = {name: regression_metrics(p, y_true) for name, p in preds.items()}
+
+        # Hit-флаги для каждого прогнозиста
+        hits = {name: (ratio_score(p, y_true) >= THRESHOLD).astype(int) for name, p in preds.items()}
+
+        # Skill score = 1 - LogMAE_model / LogMAE_persist: > 0 модель лучше персистентности, <= 0 не лучше
+        # skill = 1.0 - metrics['model']['LogMAE'] / (metrics['persist']['LogMAE'] + EPS)
+        
+        # LogMAE каждого прогнозиста (чем меньше, тем лучше)
+        lm = {name: metrics[name]['LogMAE'] for name in preds}
+        # Skill = 1 - LogMAE_model / LogMAE_baseline: > 0 модель лучше бейзлайна, <= 0 не лучше
+        skill_persist = 1.0 - lm['model'] / (lm['persist'] + EPS)
+        skill_const = 1.0 - lm['model'] / (lm['const'] + EPS)
+
+        for name in preds:
+            # Hit rate на неперекрывающихся строках с доверительным интервалом
+            p, ci, n_ind = hit_rate_ci(hits[name], horizon[t])
+            row = {'split': split_name, 'target': t, 'who': name, **metrics[name],
+                   'Hit_indep%': p, 'CI95±': ci, 'N_indep': n_ind}
+            # Skill имеет смысл только для модели
+            row['Skill_vs_persist'] = skill_persist if name == 'model' else np.nan
+            row['Skill_vs_const'] = skill_const if name == 'model' else np.nan
+            rows.append(row)
+
+        # Данные для графиков
+        d = pd.DataFrame({'y': y_true, 'y_hat': y_hat, 'persist': base})
+        d['hit_model'] = hits['model']
+        d['hit_persist'] = hits['persist']
+        d['equity_model'] = equity_curve(hits['model'])
+        d['equity_persist'] = equity_curve(hits['persist'])
+        # Знаковая лог-ошибка модели и её скользящая медиана (смещение во времени)
+        d['log_ratio'] = log_ratio(y_hat, y_true)
+        d['bias_roll'] = d['log_ratio'].rolling(WINDOW, min_periods=1).median()
+        # Скользящий hit rate в %: mean(hit за WINDOW строк) * 100
+        d['hit_roll'] = d['hit_model'].rolling(WINDOW, min_periods=1).mean() * 100
+        # Номер части выборки (0..N_CHUNKS-1) для анализа деградации
+        d['chunk'] = np.arange(len(d)) * N_CHUNKS // len(d)
+        details[t] = d
+
+    return pd.DataFrame(rows), details
+
+
+def chunk_report(details):
+    """Hit rate модели и бейзлайна по частям выборки: показывает, где именно деградация."""
+    out = {}
+    for t, d in details.items():
+        # Среднее hit-флагов в каждой части * 100
+        out[t + ' model'] = d.groupby('chunk')['hit_model'].mean() * 100
+        out[t + ' persist'] = d.groupby('chunk')['hit_persist'].mean() * 100
+    return pd.DataFrame(out).T.round(1)
+
+
+def plot_details(details, split_name):
+    """Графики по каждому таргету: (1) y / y_hat / бейзлайн, (2) score equity, (3) смещение и hit rate."""
+    for t, d in details.items():
+        fig, axes = plt.subplots(3, 1, figsize=(13, 9), sharex=True)
+        fig.suptitle(f'{split_name}: {t}')
+
+        # (1) Факт, прогноз и бейзлайн; лог-шкала, т.к. волатильность положительна и ошибка мультипликативна
+        axes[0].plot(d['y'].values, label='y (факт)', lw=0.8)
+        axes[0].plot(d['y_hat'].values, label='y_hat (модель)', lw=0.8)
+        axes[0].plot(d['persist'].values, label='persist (прошлая vol)', lw=0.8, alpha=0.6)
+        axes[0].set_yscale('log')
+        axes[0].legend(loc='upper right')
+        axes[0].set_ylabel('volatility (log)')
+
+        # (2) Score equity: рост = hit rate выше порога, падение = ниже; линия 0 = старт
+        axes[1].plot(d['equity_model'].values, label='модель')
+        axes[1].plot(d['equity_persist'].values, label='persist')
+        axes[1].axhline(0, color='gray', lw=0.8)
+        axes[1].legend(loc='upper left')
+        axes[1].set_ylabel('score equity')
+
+        # (3) Смещение модели: median(log(y_hat / y)) за WINDOW строк; 0 = без смещения, < 0 занижение
+        axes[2].plot(d['bias_roll'].values, color='tab:red', label='median log(y_hat / y)')
+        axes[2].axhline(0, color='gray', lw=0.8)
+        axes[2].set_ylabel('log bias')
+        # Вторая ось: скользящий hit rate модели в %, пунктир = порог целевого hit rate (50%)
+        ax2 = axes[2].twinx()
+        ax2.plot(d['hit_roll'].values, color='tab:green', alpha=0.5, label='hit rate %')
+        ax2.axhline(50, color='green', ls='--', lw=0.8)
+        ax2.set_ylabel('hit rate %')
+        axes[2].set_xlabel('row')
+
+        plt.tight_layout()
+        plt.show()
