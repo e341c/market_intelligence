@@ -2,7 +2,6 @@
 import numpy as np
 import pandas as pd
 
-
 # Имя колонки с логарифмической доходностью за 1 минуту (считается в add_price_features)
 RETURN_COL = "return_1m_log"
 

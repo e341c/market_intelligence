@@ -6,7 +6,7 @@ from src.features.volume import add_volume_features
 from src.utils import to_utc
 
 # Признаки, которые в минуту без сделок равны 0
-SUM_COLS = ["buy_volume", "sell_volume", "trade_count",
+FLOW_COLS = ["buy_volume", "sell_volume", "trade_count",
             "avg_trade_size", "max_trade_size", "volume_delta", "tfi"]
 
 
@@ -46,14 +46,14 @@ def build_features(ohlcv, trades):
     quiet = (~flow["has_trades"]) & (grid["volume"].to_numpy() == 0)
     # Для отсутствующих сделок суммы и счётчики равны 0;
     # tfi = (buy - sell) / (buy + sell) даёт 0/0, поэтому берём нейтральное 0
-    flow.loc[quiet, SUM_COLS] = 0.0
+    flow.loc[quiet, FLOW_COLS] = 0.0
 
     # Остальные пропуски (volume > 0, сделок нет) - настоящие дыры, остаются NaN.
     # Колонки rolling-признаков считаются уже на полной сетке (шаг 1)
     flow = add_flow_features(flow)
 
     df = df.merge(
-        flow[["timestamp", "has_trades"] + SUM_COLS +
+        flow[["timestamp", "has_trades"] + FLOW_COLS +
              ["tfi_5m", "tfi_15m", "tfi_30m", "tfi_60m"]],
         on="timestamp",
         how="left",
