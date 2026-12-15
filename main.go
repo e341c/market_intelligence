@@ -1402,6 +1402,7 @@ func main() {
 	mux.HandleFunc("GET /api/volatility", s.volatility)
 	mux.HandleFunc("GET /api/signals", s.signals)
 	mux.HandleFunc("GET /api/signals/history", s.signalHistory)
+	mux.HandleFunc("GET /api/signals/consensus", s.consensusHistory)
 	mux.HandleFunc("GET /api/wallets", s.wallets)
 	mux.HandleFunc("POST /api/simulate", s.simulate)
 	mux.HandleFunc("POST /api/simulate/position", s.simulatePosition)

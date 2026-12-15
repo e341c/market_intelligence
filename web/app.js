@@ -389,12 +389,12 @@ function renderModels() {
   if (fc.source !== 'inference') { box.append(el('div', 'panel', fc.source === 'baseline' ? 'ML models are not connected (INFERENCE_URL is not set); only the baseline momentum signal is available.' : 'No model output yet.')); return; }
   const combinedRows = (state.signals?.combined || []).filter((x) => x.pool_address === state.pool).sort((a, b) => a.signal.horizon_min - b.signal.horizon_min);
   if (combinedRows.length) {
-    const card = el('article', 'panel model-card'), title = el('h3', null, 'Combined model signal'); title.append(el('span', 'kindtag', 'consensus')); card.append(title,
+    const card = el('article', 'panel model-card combined-model-card'), title = el('h3', null, 'Combined model signal'); title.append(el('span', 'kindtag', 'consensus')); card.append(title,
       el('p', 'hint', 'Direction and return determine side and score. Volatility scales expected movement; MFE and MAE set the favorable and adverse price range.'));
     combinedRows.forEach((row) => {
       const c = row.signal, line = el('div', 'hrow combined-row');
       line.append(el('b', null, `${c.horizon_min}m`), el('span', sideTone(c.side), `${String(c.side).toUpperCase()} · ${signed(c.score, 2)}`),
-        el('span', null, `return ${bp(c.expected_return_bps)}`),
+        el('span', 'combined-return', `Return ${bp(c.expected_return_bps)}`),
         el('small', null, `dir ${signed(c.direction_score, 2)} · ret ${signed(c.return_score, 2)} · MFE/MAE ${ok(c.mfe_bps) ? Number(c.mfe_bps).toFixed(1) : '—'} / ${ok(c.mae_bps) ? Number(c.mae_bps).toFixed(1) : '—'} bp · σ ${ok(c.sigma_move_bps) ? Number(c.sigma_move_bps).toFixed(1) : '—'} bp`));
       card.append(line);
     });
@@ -417,6 +417,7 @@ function renderModels() {
   });
   (fc.skipped || []).forEach((s) => { const c = el('article', 'panel model-card'); c.append(el('h3', null, s.model), el('p', 'skipped', `Not available for this pool: ${s.reason}`)); box.append(c); });
   loadSignalHistory();
+  loadConsensusHistory();
 }
 
 async function loadSignalHistory() {
@@ -436,6 +437,41 @@ async function loadSignalHistory() {
     });
     table.append(body); host.append(table);
   } catch (e) { host.replaceChildren(el('p', 'hint', `Saved signal history unavailable: ${e.message}`)); }
+}
+
+async function loadConsensusHistory() {
+  const host = $('consensus-history');
+  if (!host || !state.pool) return;
+  try {
+    const data = await api(`/api/signals/consensus?pool=${enc(state.pool)}`);
+    host.replaceChildren();
+    if (data.metrics?.length) {
+      const title = el('h3', null, 'Scored forecast accuracy by horizon');
+      const summary = el('table', 'history-table'), sh = document.createElement('thead'), sr = document.createElement('tr');
+      ['Horizon','Checked','Hits','Hit rate','Avg signed move'].forEach((x) => sr.append(el('th', null, x)));
+      sh.append(sr); summary.append(sh); const sb = document.createElement('tbody');
+      data.metrics.forEach((m) => {
+        const tr = document.createElement('tr');
+        [ `${m.horizon_min}m`, String(m.checked), String(m.hits), `${(Number(m.hit_rate)*100).toFixed(1)}%`, bp(m.avg_signal_return_bps) ].forEach((x) => tr.append(el('td', null, x)));
+        sb.append(tr);
+      });
+      summary.append(sb); const wrap = el('div', 'scroll'); wrap.append(summary); host.append(title, wrap);
+    } else host.append(el('p', 'hint', 'Consensus hit rate will appear after forecasts reach their horizons.'));
+    if (data.metrics?.length) host.append(el('p', 'note', 'Hit rate is calculated separately by horizon for non-neutral consensus calls, using the close-to-close move when that horizon completes. Forecasts overlap in time; results exclude fees and slippage.'));
+    if (!data.history?.length) return;
+    host.append(el('h3', null, 'Recent consensus forecasts'));
+    const table = el('table', 'history-table'), head = document.createElement('thead'), hr = document.createElement('tr');
+    ['Time','Horizon','Side','Score','Forecast','Actual move','Result'].forEach((x) => hr.append(el('th', null, x)));
+    head.append(hr); table.append(head); const body = document.createElement('tbody');
+    data.history.forEach((r) => {
+      const result = r.checked ? (r.hit ? 'Hit' : 'Miss') : 'Pending';
+      const tr = document.createElement('tr');
+      [hhmm(r.as_of), `${r.horizon_min}m`, String(r.side).toUpperCase(), signed(r.score,2), bp(r.expected_return_bps), r.checked ? bp(r.actual_return_bps) : '—', result].forEach((x) => tr.append(el('td', null, String(x))));
+      if (r.checked) tr.lastChild.className = r.hit ? 'buy' : 'sell';
+      body.append(tr);
+    });
+    table.append(body); const wrap = el('div', 'scroll'); wrap.append(table); host.append(wrap);
+  } catch (e) { host.replaceChildren(el('p', 'hint', `Consensus history unavailable: ${e.message}`)); }
 }
 
 // Таблица живой точности: прогноз сравнивается с тем, что цена реально сделала к концу горизонта.

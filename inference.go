@@ -194,6 +194,11 @@ func (h *hub) runInference(ctx context.Context, data []PoolData, now time.Time, 
 	if len(items) == 0 { // нечего отправлять: nil-список ушёл бы как "items": null и дал бы 422
 		return nil, nil, "no minute candles available (check the log for minute-candle download errors)"
 	}
+	if track {
+		if err := h.signals.evaluateConsensus(data, now.Unix()); err != nil {
+			log.Printf("evaluate consensus outcomes: %v", err)
+		}
+	}
 	cctx, cancel := context.WithTimeout(ctx, inferenceTimeout)
 	defer cancel()
 	res, err := h.inf.predict(cctx, items)
@@ -451,6 +456,15 @@ func (s *server) signalHistory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"signals": rows})
+}
+
+func (s *server) consensusHistory(w http.ResponseWriter, r *http.Request) {
+	result, err := s.h.signals.consensusHistory(r.URL.Query().Get("pool"), 100)
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "consensus history unavailable")
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
 }
 
 // predictNow - POST /api/predict {"pool": "<адрес>" | "all"}: запуск моделей по запросу.
