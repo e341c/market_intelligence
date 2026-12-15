@@ -25,6 +25,24 @@ const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const enc = encodeURIComponent;
 
+function showBlockLoading(target, label) {
+  const host = typeof target === 'string' ? $(target) : target;
+  if (!host) return;
+  host.setAttribute('aria-busy', 'true');
+  if (host.querySelector(':scope > .block-loader')) return;
+  const empty = host.childElementCount === 0;
+  const loader = el('span', `block-loader${empty ? ' block-loader-empty' : ''}`);
+  loader.setAttribute('role', 'status'); loader.setAttribute('aria-live', 'polite');
+  loader.append(el('i', 'loader-spinner'), el('span', null, `Loading ${label}…`));
+  host.append(loader);
+}
+function hideBlockLoading(target) {
+  const host = typeof target === 'string' ? $(target) : target;
+  if (!host) return;
+  host.removeAttribute('aria-busy');
+  host.querySelectorAll(':scope > .block-loader').forEach((node) => node.remove());
+}
+
 // Состояние: экран, пул, таймфрейм, направление, данные, выбранный вход и результат симуляции.
 const state = { view: 'market', pool: '', tf: '1m', side: 'buy', overview: null, scanner: [], detail: null, signals: null, candles: [], pick: null, sim: null, loading: false };
 
@@ -286,6 +304,7 @@ function refreshOverlays() {
 async function loadChart(keep) {
   if (!state.pool) return;
   const c = TF[state.tf], q = new URLSearchParams({ timeframe: c.tf, aggregate: String(c.agg), limit: String(c.limit) });
+  showBlockLoading('chart-card', 'price chart and order flow');
   try {
     const [oh, flow] = await Promise.all([api(`/api/pools/${enc(state.pool)}/ohlcv?${q}`), api(`/api/flowseries?pool=${enc(state.pool)}`).catch(() => null)]);
     state.candles = oh.candles.map((x) => ({ T: x.t, O: x.o, H: x.h, L: x.l, C: x.c, V: x.v }));
@@ -294,6 +313,7 @@ async function loadChart(keep) {
     chart.setData(state.candles, c.sec, flow, keep);
     $('chart-note').textContent = flow ? 'Click a candle to choose the entry. Wheel to zoom, drag to pan. Net flow is shown where trade history is complete.' : 'Order-flow history unavailable.';
   } catch (e) { $('chart-note').textContent = `Chart unavailable: ${e.message}`; }
+  finally { hideBlockLoading('chart-card'); }
 }
 
 // Очищает панель результата симулятора.
@@ -349,6 +369,7 @@ function renderResult(s) {
 // Запуск исторической симуляции; модельный горизонт выбирается отдельно от максимального timeout.
 async function runSimulation() {
   const run = $('sim-run'); run.disabled = true; run.textContent = 'Simulating…';
+  showBlockLoading('sim-result', 'position replay'); showBlockLoading('sim-edge', 'model edge estimate');
   try {
     const timeout = Number($('sim-timeout').value) || 30;
     const modelMode = $('sim-models').checked;
@@ -360,7 +381,7 @@ async function runSimulation() {
     const d = await api('/api/decision', { method: 'POST', body: JSON.stringify({ pool: state.pool, side: s.side, size_sol: Number($('sim-size').value), horizon_min: h }) }).catch(() => null);
     if (d) renderEdge(d, h);
   } catch (e) { $('sim-result').replaceChildren(el('p', 'sell', e.message)); }
-  finally { run.disabled = false; run.textContent = 'Simulate position'; }
+  finally { hideBlockLoading('sim-result'); hideBlockLoading('sim-edge'); run.disabled = false; run.textContent = 'Simulate position'; }
 }
 
 // Если позиция вне видимого диапазона графика — сдвигает окно, чтобы её было видно.
@@ -423,6 +444,7 @@ function renderModels() {
 async function loadSignalHistory() {
   const host = $('signal-history');
   if (!host || !state.pool) return;
+  showBlockLoading(host, 'saved signal history');
   try {
     const data = await api(`/api/signals/history?pool=${enc(state.pool)}`);
     host.replaceChildren();
@@ -437,11 +459,13 @@ async function loadSignalHistory() {
     });
     table.append(body); host.append(table);
   } catch (e) { host.replaceChildren(el('p', 'hint', `Saved signal history unavailable: ${e.message}`)); }
+  finally { hideBlockLoading(host); }
 }
 
 async function loadConsensusHistory() {
   const host = $('consensus-history');
   if (!host || !state.pool) return;
+  showBlockLoading(host, 'consensus history and hit rate');
   try {
     const data = await api(`/api/signals/consensus?pool=${enc(state.pool)}`);
     host.replaceChildren();
@@ -460,18 +484,20 @@ async function loadConsensusHistory() {
     if (data.metrics?.length) host.append(el('p', 'note', 'Hit rate is calculated separately by horizon for non-neutral consensus calls, using the close-to-close move when that horizon completes. Forecasts overlap in time; results exclude fees and slippage.'));
     if (!data.history?.length) return;
     host.append(el('h3', null, 'Recent consensus forecasts'));
+    host.append(el('p', 'note', 'Consensus confidence is |score| on a 0–1 scale (signal strength), not a calibrated probability of a correct forecast.'));
     const table = el('table', 'history-table'), head = document.createElement('thead'), hr = document.createElement('tr');
-    ['Time','Horizon','Side','Score','Forecast','Actual move','Result'].forEach((x) => hr.append(el('th', null, x)));
+    ['Time','Horizon','Side','Score','Confidence','Forecast','Actual move','Result'].forEach((x) => hr.append(el('th', null, x)));
     head.append(hr); table.append(head); const body = document.createElement('tbody');
     data.history.forEach((r) => {
       const result = r.checked ? (r.hit ? 'Hit' : 'Miss') : 'Pending';
       const tr = document.createElement('tr');
-      [hhmm(r.as_of), `${r.horizon_min}m`, String(r.side).toUpperCase(), signed(r.score,2), bp(r.expected_return_bps), r.checked ? bp(r.actual_return_bps) : '—', result].forEach((x) => tr.append(el('td', null, String(x))));
+      [hhmm(r.as_of), `${r.horizon_min}m`, String(r.side).toUpperCase(), signed(r.score,2), ok(r.confidence) ? Number(r.confidence).toFixed(2) : '—', bp(r.expected_return_bps), r.checked ? bp(r.actual_return_bps) : '—', result].forEach((x) => tr.append(el('td', null, String(x))));
       if (r.checked) tr.lastChild.className = r.hit ? 'buy' : 'sell';
       body.append(tr);
     });
     table.append(body); const wrap = el('div', 'scroll'); wrap.append(table); host.append(wrap);
   } catch (e) { host.replaceChildren(el('p', 'hint', `Consensus history unavailable: ${e.message}`)); }
+  finally { hideBlockLoading(host); }
 }
 
 // Таблица живой точности: прогноз сравнивается с тем, что цена реально сделала к концу горизонта.
@@ -532,6 +558,7 @@ function renderQuality(report) {
 }
 
 async function loadQuality() {
+  showBlockLoading('quality-card', 'holdout model report');
   try {
     const response = await fetch('./model-quality.json', { cache: 'no-cache' });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -539,6 +566,7 @@ async function loadQuality() {
   } catch (error) {
     $('quality-body').replaceChildren(el('p', 'hint', `Holdout report unavailable: ${error.message}`));
   }
+  finally { hideBlockLoading('quality-card'); }
 }
 
 // ---------- Загрузка и события ----------
@@ -546,8 +574,15 @@ async function loadQuality() {
 // Загружает подробности выбранного пула и обновляет все блоки, которые от них зависят.
 async function loadDetail() {
   if (!state.pool) return;
-  const d = await api(`/api/microstructure?pool=${enc(state.pool)}`);
-  state.detail = d; renderHero(d); renderStrength(d.flow); renderExecution(d.execution); renderOutlook(d.forecast); renderModels(); refreshOverlays();
+  const targets = [['pool-hero','pool summary'],['strength-card','order-flow strength'],['execution-card','execution costs'],['outlook-card','model outlook'],['models-body','model outputs'],['accuracy-card','live model accuracy']];
+  targets.forEach(([id,label]) => showBlockLoading(id,label));
+  try {
+    const d = await api(`/api/microstructure?pool=${enc(state.pool)}`);
+    state.detail = d; renderHero(d); renderStrength(d.flow); renderExecution(d.execution); renderOutlook(d.forecast); renderModels(); refreshOverlays();
+  } catch (e) {
+    $('models-body').replaceChildren(el('p','hint',`Pool and model data unavailable: ${e.message}`));
+    throw e;
+  } finally { targets.forEach(([id]) => hideBlockLoading(id)); }
 }
 
 // Выбор пула: сбрасывает вход и симуляцию, перезагружает данные.
@@ -561,6 +596,8 @@ async function selectPool(addr) {
 async function loadAll() {
   if (state.loading) return;
   state.loading = true;
+  const overviewTargets = [['market-overview','market overview'],['pulse','market summary'],['tiles','pool map'],['scanner-block','imbalance ranking'],['accuracy-card','live model accuracy']];
+  overviewTargets.forEach(([id,label]) => showBlockLoading(id,label));
   try {
     const health = await api('/api/health');
     if (!health.ready) { setStatus(false, 'WARMING UP'); $('pulse').textContent = 'Backend is loading its first market snapshot…'; return; }
@@ -575,7 +612,7 @@ async function loadAll() {
     if (state.view === 'pool') await loadChart(true);
     $('foot-msg').textContent = '';
   } catch (e) { setStatus(false, 'API UNAVAILABLE'); $('foot-msg').textContent = e.message; }
-  finally { state.loading = false; }
+  finally { overviewTargets.forEach(([id]) => hideBlockLoading(id)); state.loading = false; }
 }
 
 $('pool-select').addEventListener('change', (e) => selectPool(e.target.value));

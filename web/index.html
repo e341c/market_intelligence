@@ -23,7 +23,7 @@
   <main class="page">
     <!-- ЭКРАН 1: рынок целиком -->
     <section id="view-market" class="view" data-view="market">
-      <div class="strip" aria-label="Market overview">
+      <div class="strip" id="market-overview" aria-label="Market overview">
         <div class="stat"><span>Volume 24h · tracked</span><b id="s-volume">—</b></div>
         <div class="stat"><span>Active pools</span><b id="s-pools">—</b></div>
         <div class="stat"><span>Median volatility 1h</span><b id="s-vol">—</b></div>
@@ -33,20 +33,20 @@
       <h2 class="section-title">Order-flow map <small>15 min · colour = buy/sell imbalance, click a pool to analyse it</small></h2>
       <div class="tiles" id="tiles"></div>
       <h2 class="section-title">Imbalance ranking</h2>
-      <div class="panel"><div class="scroll"><table><thead><tr><th>POOL</th><th>PRESSURE</th><th>z</th><th>NET FLOW</th><th>IMPLIED MOVE</th><th>VOL 1H</th></tr></thead><tbody id="scanner-body"></tbody></table></div>
+      <div class="panel" id="scanner-block"><div class="scroll"><table><thead><tr><th>POOL</th><th>PRESSURE</th><th>z</th><th>NET FLOW</th><th>IMPLIED MOVE</th><th>VOL 1H</th></tr></thead><tbody id="scanner-body"></tbody></table></div>
         <p class="note">z = net flow ÷ √Σ(trade size²): distance from a coin-flip. |z| &lt; 1 weak, 1–2 moderate, ≥ 2 strong. Implied move: what this net flow alone would do to price in a pool of this depth.</p></div>
     </section>
 
     <!-- ЭКРАН 2: рабочее место пула: график + симулятор + аналитика -->
     <section id="view-pool" class="view" data-view="pool" hidden>
-      <div class="hero panel">
+      <div class="hero panel" id="pool-hero">
         <div><div class="hero-name" id="hero-name">—</div><div class="hero-price"><b id="hero-price">—</b> <span id="hero-change" class="flat">—</span></div></div>
         <div class="hero-text"><div id="state-headline" class="headline" aria-live="polite">Loading…</div><div id="state-sub" class="sub"></div></div>
         <div class="facts" id="state-facts"></div>
       </div>
 
       <div class="workbench">
-        <article class="panel chart-card">
+        <article class="panel chart-card" id="chart-card">
           <div class="chart-bar">
             <div class="seg" id="tf-buttons" role="group" aria-label="Timeframe"><button data-tf="1m" class="on">1m</button><button data-tf="5m">5m</button><button data-tf="15m">15m</button><button data-tf="1h">1h</button></div>
             <div class="legend"><span><i class="dot buy"></i>buy</span><span><i class="dot sell"></i>sell</span><span><i class="dot accent"></i>model fan (±1σ)</span></div>
@@ -75,9 +75,9 @@
       </div>
 
       <div class="cards">
-        <article class="panel"><h2>How strong is the imbalance?</h2><p class="hint">Net buy minus sell volume. Bars grow right for buying, left for selling.</p><div id="strength-body"></div></article>
-        <article class="panel"><h2>What does execution cost?</h2><div id="adverse-box" class="adverse"></div><div id="cost-chart"></div><p class="note">Cost = price impact + pool fee versus spot (constant-product model). The dashed line is your order size.</p></article>
-        <article class="panel"><h2>What do the models expect?</h2><div id="outlook-body"></div><p class="note">Direction and return vote on side. Volatility, MFE and MAE describe expected range and risk. <a href="#models">All model outputs →</a></p></article>
+        <article class="panel" id="strength-card"><h2>How strong is the imbalance?</h2><p class="hint">Net buy minus sell volume. Bars grow right for buying, left for selling.</p><div id="strength-body"></div></article>
+        <article class="panel" id="execution-card"><h2>What does execution cost?</h2><div id="adverse-box" class="adverse"></div><div id="cost-chart"></div><p class="note">Cost = price impact + pool fee versus spot (constant-product model). The dashed line is your order size.</p></article>
+        <article class="panel" id="outlook-card"><h2>What do the models expect?</h2><div id="outlook-body"></div><p class="note">Direction and return vote on side. Volatility, MFE and MAE describe expected range and risk. <a href="#models">All model outputs →</a></p></article>
       </div>
     </section>
 
@@ -86,13 +86,13 @@
       <h2 class="section-title">Model outputs <small id="models-pool"></small></h2>
       <div id="models-body" class="model-grid"></div>
       <h2 class="section-title">Out-of-sample model quality <small>chronological holdout evaluation of the deployed weights</small></h2>
-      <div class="panel"><div id="quality-body"><p class="hint">Loading saved holdout metrics…</p></div></div>
+      <div class="panel" id="quality-card"><div id="quality-body"><p class="hint">Loading saved holdout metrics…</p></div></div>
       <h2 class="section-title">Live accuracy <small>predictions checked against what the price actually did</small></h2>
-      <div class="panel"><div id="accuracy-body"></div></div>
+      <div class="panel" id="accuracy-card"><div id="accuracy-body"></div></div>
       <h2 class="section-title">Consensus history &amp; hit rate <small>outcomes checked after each forecast horizon completes</small></h2>
-      <div class="panel"><div id="consensus-history" class="history-list"></div></div>
+      <div class="panel" id="consensus-card"><div id="consensus-history" class="history-list"></div></div>
       <h2 class="section-title">Saved signal history <small>model snapshots stored in the local database</small></h2>
-      <div class="panel"><div id="signal-history" class="history-list"></div></div>
+      <div class="panel" id="history-card"><div id="signal-history" class="history-list"></div></div>
     </section>
 
     <footer class="foot">Decision support from public pool data. Forecasts and simulations are statistical estimates, not financial advice. <span id="foot-msg" role="status" aria-live="polite"></span></footer>
