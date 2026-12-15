@@ -11,6 +11,8 @@ import (
 	"math"
 	"net/http"
 	"sort"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -269,7 +271,7 @@ type tracker struct {
 	mu     sync.Mutex
 	pend   []pending
 	stats  map[string]*modelStat
-	lastAt map[string]int64 // защита от дублей: model|pool -> последний as_of
+	lastAt map[string]int64 // защита от дублей: model|pool|horizon -> последний as_of
 }
 
 // newTracker создаёт пустой трекер.
@@ -282,12 +284,36 @@ func (t *tracker) add(preds []Prediction) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	for _, p := range preds {
-		key := p.Model + "|" + p.PoolAddress
-		if p.EntryPrice <= 0 || p.SignalSign == 0 || t.lastAt[key] == p.AsOf {
+		if p.EntryPrice <= 0 || (p.Kind != "return" && p.Kind != "direction") {
 			continue
 		}
-		t.lastAt[key] = p.AsOf
-		t.pend = append(t.pend, pending{p.Model, p.PoolAddress, p.AsOf, p.HorizonMin, float64(p.SignalSign), p.EntryPrice})
+		prefix := "target_" + p.Kind + "_"
+		for target, value := range p.Targets {
+			if !strings.HasPrefix(target, prefix) || !strings.HasSuffix(target, "m") {
+				continue
+			}
+			horizon, err := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(target, prefix), "m"))
+			if err != nil || horizon <= 0 {
+				continue
+			}
+			signal := sgn(value)
+			if p.Kind == "direction" {
+				switch {
+				case value > 0.5:
+					signal = 1
+				case value < 0.5:
+					signal = -1
+				default:
+					signal = 0
+				}
+			}
+			key := p.Model + "|" + p.PoolAddress + "|" + strconv.Itoa(horizon)
+			if signal == 0 || t.lastAt[key] == p.AsOf {
+				continue
+			}
+			t.lastAt[key] = p.AsOf
+			t.pend = append(t.pend, pending{p.Model, p.PoolAddress, p.AsOf, horizon, signal, p.EntryPrice})
+		}
 	}
 	if len(t.pend) > maxPending {
 		t.pend = t.pend[len(t.pend)-maxPending:]
@@ -316,10 +342,11 @@ func (t *tracker) evaluate(pools []PoolData, now int64) {
 			continue
 		}
 		ret := math.Log(px / p.Entry)
-		st := t.stats[p.Model]
+		statKey := trackerStatKey(p.Model, p.HorizonMin)
+		st := t.stats[statKey]
 		if st == nil {
 			st = &modelStat{}
-			t.stats[p.Model] = st
+			t.stats[statKey] = st
 		}
 		st.Total++
 		if sgn(ret) == p.Sign {
@@ -330,7 +357,11 @@ func (t *tracker) evaluate(pools []PoolData, now int64) {
 	t.pend = keep
 }
 
-// overall — суммарная точность по всем моделям: hits / total.
+func trackerStatKey(model string, horizon int) string {
+	return fmt.Sprintf("%s|%d", model, horizon)
+}
+
+// overall — accuracy по всем проверенным model/horizon наблюдениям для обзорной метрики.
 func (t *tracker) overall() (float64, int) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -350,18 +381,29 @@ func (t *tracker) summary() []map[string]any {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	out := []map[string]any{}
-	for name, s := range t.stats {
+	for key, s := range t.stats {
+		parts := strings.Split(key, "|")
+		name, horizon := key, 0
+		if len(parts) == 2 {
+			name = parts[0]
+			horizon, _ = strconv.Atoi(parts[1])
+		}
 		acc, avg := 0.0, 0.0
 		if s.Total > 0 {
 			acc = float64(s.Hits) / float64(s.Total)
 			avg = s.SumLogRet / float64(s.Total) // средняя лог-доходность на сделку (без комиссий)
 		}
 		out = append(out, map[string]any{
-			"model": name, "evaluated": s.Total, "hits": s.Hits, "accuracy": acc,
+			"model": name, "horizon_min": horizon, "evaluated": s.Total, "hits": s.Hits, "accuracy": acc,
 			"avg_trade_log_return": avg, "total_log_return": s.SumLogRet,
 		})
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i]["model"].(string) < out[j]["model"].(string) })
+	sort.Slice(out, func(i, j int) bool {
+		if out[i]["model"].(string) != out[j]["model"].(string) {
+			return out[i]["model"].(string) < out[j]["model"].(string)
+		}
+		return out[i]["horizon_min"].(int) < out[j]["horizon_min"].(int)
+	})
 	return out
 }
 

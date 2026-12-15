@@ -128,7 +128,7 @@ The deployed AWS resources and SSM parameter retain legacy `solstice` names to p
 ## Repository layout
 
 ```text
-web/                    Static dashboard
+web/                    Static dashboard and in-app FAQ guide
 main.go                 Go API and market-data collector
 inference/              PyTorch inference service and model configuration
 src/features/           Training-aligned inference feature builders

@@ -319,11 +319,13 @@ function renderResult(s) {
   box.append(el('div', `pnl ${tone(s.pnl.net_bps)}`, usdFull(s.pnl.usd)), el('small', null, `${signed(s.pnl.net_bps)} bp net of costs · notional ${usd(s.notional_usd)}`));
   const kv = el('div', 'kv');
   [['Entry', `${price(s.entry.price)} · ${hhmm(s.entry.t)}`], [s.status === 'open' ? 'Last price' : 'Exit', `${price(s.exit.price)} · ${hhmm(s.exit.t)}`],
-    ['Gross move', bp(s.pnl.gross_bps)], ['Costs (in + out)', `${s.pnl.cost_bps.toFixed(1)} bp`], ['Best excursion', bp(s.mfe_bps)], ['Worst excursion', bp(s.mae_bps)], ['Held', `${s.bars} min`], ['Direction', s.direction > 0 ? 'Long' : 'Short']]
+    ['Gross move', bp(s.pnl.gross_bps)], ['Costs (in + out)', `${s.pnl.cost_bps.toFixed(1)} bp`], ['Best excursion', bp(s.mfe_bps)], ['Worst excursion', bp(s.mae_bps)], ['Held', `${s.bars} min`], ['Direction', s.direction > 0 ? 'Long' : 'Short'],
+    ['Model horizon', `${s.model_horizon_min}m${s.models_applied ? ' · used' : ' · reference'}`], ['Timeout', `${s.timeout_min}m max`]]
     .forEach(([k, v]) => { const d = el('div'); d.append(el('span', null, k), el('b', null, v)); kv.append(d); });
   box.append(kv);
   if (s.model_signal) {
     const m = s.model_signal, parts = [];
+    parts.push(`consensus horizon ${m.horizon_min || s.model_horizon_min}m · simulation timeout ${s.timeout_min}m`);
     if (m.direction_score != null) parts.push(`direction ${signed(m.direction_score, 2)}`);
     if (m.return_score != null) parts.push(`return ${signed(m.return_score, 2)}`);
     parts.push(`MFE ${ok(m.mfe_bps) ? Number(m.mfe_bps).toFixed(1) : '—'} bp`, `MAE ${ok(m.mae_bps) ? Number(m.mae_bps).toFixed(1) : '—'} bp`, `σ range ${ok(m.sigma_move_bps) ? Number(m.sigma_move_bps).toFixed(1) : '—'} bp`);
@@ -343,7 +345,7 @@ function renderResult(s) {
   box.append(el('small', null, s.note));
 }
 
-// Запуск симуляции позиции на истории и проверка преимущества моделей на горизонте таймаута.
+// Запуск исторической симуляции; модельный горизонт выбирается отдельно от максимального timeout.
 async function runSimulation() {
   const run = $('sim-run'); run.disabled = true; run.textContent = 'Simulating…';
   try {
@@ -353,7 +355,7 @@ async function runSimulation() {
       entry_time: state.pick || 0, tp_bps: modelMode ? 0 : Number($('sim-tp').value), sl_bps: modelMode ? 0 : Number($('sim-sl').value), timeout_min: timeout }) });
     state.sim = s; renderResult(s); refreshOverlays();
     if (s.entry.t) chart.view && ensureVisible(s.entry.t, s.exit.t);
-    const h = HORIZONS.reduce((a, b) => (Math.abs(b - timeout) < Math.abs(a - timeout) ? b : a));
+    const h = s.model_horizon_min || HORIZONS.reduce((a, b) => (Math.abs(b - timeout) < Math.abs(a - timeout) ? b : a));
     const d = await api('/api/decision', { method: 'POST', body: JSON.stringify({ pool: state.pool, side: s.side, size_sol: Number($('sim-size').value), horizon_min: h }) }).catch(() => null);
     if (d) renderEdge(d, h);
   } catch (e) { $('sim-result').replaceChildren(el('p', 'sell', e.message)); }
@@ -441,12 +443,12 @@ function renderAccuracy() {
   const s = state.signals;
   if (!s || s.source !== 'inference') { box.append(el('p', 'hint', 'Live accuracy appears when ML inference is connected.')); return; }
   if (!s.models.length) { box.append(el('p', 'hint', 'Waiting for the first predictions to reach their horizon.')); return; }
-  const table = el('table'), head = el('tr'); ['MODEL', 'CHECKED', 'HIT RATE', 'AVG TRADE (NO FEES)'].forEach((t) => head.append(el('th', null, t)));
+  const table = el('table'), head = el('tr'); ['MODEL', 'HORIZON', 'CHECKED', 'HIT RATE', 'AVG TRADE (NO FEES)'].forEach((t) => head.append(el('th', null, t)));
   const th = el('thead'); th.append(head); table.append(th);
   const tb = el('tbody');
-  s.models.forEach((m) => { const tr = el('tr'); tr.append(el('td', null, m.model), el('td', null, String(m.evaluated)), el('td', tone(m.accuracy - 0.5), `${(m.accuracy * 100).toFixed(1)}%`), el('td', tone(m.avg_trade_log_return), bp(m.avg_trade_log_return * 1e4))); tb.append(tr); });
+  s.models.forEach((m) => { const tr = el('tr'); tr.append(el('td', null, m.model), el('td', null, m.horizon_min ? `${m.horizon_min}m` : '—'), el('td', null, String(m.evaluated)), el('td', tone(m.accuracy - 0.5), `${(m.accuracy * 100).toFixed(1)}%`), el('td', tone(m.avg_trade_log_return), bp(m.avg_trade_log_return * 1e4))); tb.append(tr); });
   table.append(tb); const w = el('div', 'scroll'); w.append(table); box.append(w);
-  box.append(el('p', 'note', 'A hit rate near 50% means no edge over a coin flip. Average trade excludes fees and slippage, so compare it with the round-trip cost.'));
+  box.append(el('p', 'note', 'Each row is one model target at one forecast horizon. A hit rate near 50% means no edge over a coin flip. Average trade excludes fees and slippage, so compare it with the round-trip cost.'));
 }
 
 // ---------- Загрузка и события ----------

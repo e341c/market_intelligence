@@ -243,7 +243,7 @@ func (s *server) simulatePosition(w http.ResponseWriter, r *http.Request) {
 	if rv, _, ok := volStats(pd.Minute, sn.UpdatedAt.Unix()); ok {
 		sigma = rv / math.Sqrt(60)
 	}
-	if fs, ok := forecastSigma(sn, pd.Pool.Address, timeout); ok {
+	if fs, ok := forecastSigma(sn, pd.Pool.Address, modelHorizon); ok {
 		sigma = fs
 	}
 	var pTPfirst, pTouchTP, pTouchSL any
@@ -260,7 +260,7 @@ func (s *server) simulatePosition(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"pool": pd.Pool.Name, "side": side, "direction": dir, "notional_usd": notional, "timeout_min": timeout,
+		"pool": pd.Pool.Name, "side": side, "direction": dir, "notional_usd": notional, "timeout_min": timeout, "model_horizon_min": modelHorizon,
 		"status": status, "reason": reason, "ambiguous": ambiguous,
 		"entry":   map[string]any{"t": entry.T, "price": entry.C, "cost_bps": entryCost},
 		"exit":    map[string]any{"t": exitT, "price": exitPx, "cost_bps": exitPart},

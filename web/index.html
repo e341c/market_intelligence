@@ -15,7 +15,7 @@
   <header class="top">
     <a class="brand" href="#market">qMeridian<span>.</span></a>
     <nav class="tabs" aria-label="Views">
-      <a href="#market" data-view="market">Market</a><a href="#pool" data-view="pool">Workbench</a><a href="#models" data-view="models">Models</a>
+      <a href="#market" data-view="market">Market</a><a href="#pool" data-view="pool">Workbench</a><a href="#models" data-view="models">Models</a><a href="./faq.html">FAQ</a>
     </nav>
     <div class="top-right"><label class="sr-only" for="pool-select">Pool</label><select id="pool-select"></select><span id="api-status" class="badge off" role="status" aria-live="polite">CONNECTING</span></div>
   </header>
@@ -67,6 +67,7 @@
             <label>Stop loss<input id="sim-sl" type="number" min="0" step="any" value="40" /><small>bps</small></label>
             <label>Timeout<input id="sim-timeout" type="number" min="1" max="240" step="1" value="30" /><small>min</small></label>
           </div>
+          <p class="note sim-horizon-note">Timeout sets the maximum holding time and the probability window. With model consensus on, side and MFE/MAE use the nearest trained horizon (1, 3, 5, 10, 15, 30, or 60 min; ties choose the shorter horizon). For example, a 12m timeout uses the 10m model horizon.</p>
           <div class="btns"><button id="sim-run" type="button">Simulate position</button><button class="ghost" id="sim-clear" type="button">Clear</button></div>
           <div id="sim-result" class="result" aria-live="polite"><p class="hint">Pick an entry on the chart, set TP/SL and replay the position on real minute history, including pool fee and price impact.</p></div>
           <div id="sim-edge" class="edge"></div>
