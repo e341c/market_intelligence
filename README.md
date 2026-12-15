@@ -70,8 +70,7 @@ The GitHub Actions workflow at `.github/workflows/deploy.yml` builds and deploys
 
 ## One-time AWS setup
 
-1. In IAM, add the GitHub OIDC identity provider `https://token.actions.githubusercontent.com` with audience `sts.amazonaws.com` if the AWS account does not already have it. The stack's GitHub role trust is restricted to this repository's `main` branch. See [AWS OIDC role guidance](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_create_for-idp_oidc.html).
-2. Create a SecureString Parameter Store value for the CoinGecko key:
+1. Create a SecureString Parameter Store value for the CoinGecko key:
 
    ```sh
    aws ssm put-parameter --region YOUR_REGION \
@@ -80,13 +79,15 @@ The GitHub Actions workflow at `.github/workflows/deploy.yml` builds and deploys
    ```
 
    The EC2 instance role can read parameters under `/solstice/`; the deploy script retrieves this key on the instance and writes it to a mode-600 environment file. SecureString decryption is performed by Parameter Store using the account's default `aws/ssm` key.
-3. Confirm the existing instance is running Ubuntu 24.04 amd64, is registered as an online Systems Manager managed instance, and its security group allows inbound TCP port 80 from the clients that should reach the dashboard. Attach `AmazonSSMManagedInstanceCore` to the IAM role currently attached to that EC2. The stack adds ECR pull and Parameter Store access to that existing role; it does not replace the instance role.
-4. Create a CloudFormation stack from `deploy/ec2-stack.yaml`. It does **not** create or replace an EC2 instance. Supply `ExistingInstanceId` and the role name currently attached to that instance. `ExistingAppUrl` is optional. Leave `GitHubRepository` as `e341c/market_intelligence` unless using a different repo. The template creates ECR repositories and the GitHub OIDC deploy role, adds the narrowly scoped runtime permissions to the existing EC2 role, and targets that instance through Systems Manager. It does not change the instance security group or open SSH.
-5. Copy the stack outputs `AppInstanceId` and `GitHubActionsRoleArn`. In GitHub, create a `production` environment restricted to deployments from `main`, then set:
+2. Confirm the existing instance is running Ubuntu 24.04 amd64, is registered as an online Systems Manager managed instance, and its security group allows inbound TCP port 80 from the clients that should reach the dashboard. Attach `AmazonSSMManagedInstanceCore` to the IAM role currently attached to that EC2. The stack adds ECR pull and Parameter Store access to that existing role; it does not replace the instance role.
+3. Create a CloudFormation stack from `deploy/ec2-stack.yaml`. It does **not** create or replace an EC2 instance. Supply `ExistingInstanceId` and the role name currently attached to that instance. `ExistingAppUrl` is optional. Leave `GitHubRepository` as `e341c/market_intelligence` unless using a different repo. The template creates ECR repositories and adds runtime permissions to the existing EC2 role. It does not change the instance security group or open SSH. The stack also contains a GitHub OIDC role, which the access-key workflow below does not use.
+4. In IAM, create a customer-managed policy using `deploy/github-actions-access-key-policy.json`, then create an IAM user for GitHub Actions without console access and attach only this policy. The policy is scoped to this account's two ECR repositories and the existing EC2 instance. For a different account, region, instance ID, or repository names, update the ARNs in the policy before creating it. Create one access key for this user and copy both values immediately; AWS will not show the secret key again.
+5. In GitHub, create a `production` environment restricted to deployments from `main`, then set:
 
-   **Environment secret**
+   **Environment secrets**
 
-   - `AWS_ROLE_TO_ASSUME` — stack output `GitHubActionsRoleArn`
+   - `AWS_ACCESS_KEY_ID` — access key ID from the IAM user
+   - `AWS_SECRET_ACCESS_KEY` — secret access key from the IAM user
 
    **Environment variables**
 
@@ -94,6 +95,6 @@ The GitHub Actions workflow at `.github/workflows/deploy.yml` builds and deploys
    - `EC2_INSTANCE_ID` — stack output `AppInstanceId`
    - `COINGECKO_SSM_PARAMETER` — `/solstice/COINGECKO_PRO_API_KEY` (optional; this is the default)
 
-6. Set `AWS_REGION` to the same region as the EC2 and stack, and `EC2_INSTANCE_ID` to the existing instance ID. Push or merge to `main`. The workflow publishes both images, sends a deployment command through Systems Manager, waits for the app health endpoint, and leaves the SQLite Docker volume in place across container updates. Open the existing instance URL on port 80.
+6. Set `AWS_REGION` to the same region as the EC2 and stack, and `EC2_INSTANCE_ID` to the existing instance ID. Push or merge to `main`. The workflow publishes both images, sends a deployment command through Systems Manager, waits for the app health endpoint, and leaves the SQLite Docker volume in place across container updates. Open the existing instance URL on port 80. Rotate the IAM access key periodically; if exposed, deactivate it immediately and replace the GitHub secrets.
 
 The app endpoint is HTTP. Put a TLS-terminating load balancer or reverse proxy in front of it before using a custom production domain. SQLite is stored in a named Docker volume on the existing instance's disk; back up that volume before replacing the instance.

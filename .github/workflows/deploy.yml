@@ -63,21 +63,23 @@ jobs:
     environment: production
     permissions:
       contents: read
-      id-token: write
     env:
       AWS_REGION: ${{ vars.AWS_REGION }}
       EC2_INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID }}
-      AWS_ROLE_TO_ASSUME: ${{ secrets.AWS_ROLE_TO_ASSUME }}
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
     steps:
       - uses: actions/checkout@v4
       - name: Validate deployment settings
         run: |
           test -n "$AWS_REGION" || { echo 'Set variable AWS_REGION'; exit 1; }
           test -n "$EC2_INSTANCE_ID" || { echo 'Set variable EC2_INSTANCE_ID'; exit 1; }
-          test -n "$AWS_ROLE_TO_ASSUME" || { echo 'Set production secret AWS_ROLE_TO_ASSUME'; exit 1; }
+          test -n "$AWS_ACCESS_KEY_ID" || { echo 'Set production secret AWS_ACCESS_KEY_ID'; exit 1; }
+          test -n "$AWS_SECRET_ACCESS_KEY" || { echo 'Set production secret AWS_SECRET_ACCESS_KEY'; exit 1; }
       - uses: aws-actions/configure-aws-credentials@v4
         with:
-          role-to-assume: ${{ secrets.AWS_ROLE_TO_ASSUME }}
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: ${{ vars.AWS_REGION }}
       - uses: aws-actions/amazon-ecr-login@v2
       - uses: docker/setup-buildx-action@v3
