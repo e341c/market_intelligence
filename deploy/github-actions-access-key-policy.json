@@ -11,6 +11,7 @@
       "Sid": "PushOnlySolsticeImages",
       "Effect": "Allow",
       "Action": [
+        "ecr:BatchGetImage",
         "ecr:BatchCheckLayerAvailability",
         "ecr:CompleteLayerUpload",
         "ecr:DescribeImages",
