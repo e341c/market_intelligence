@@ -44,6 +44,11 @@ cd "$app_dir"
 docker compose --file compose.yaml --env-file .env --env-file .release config --quiet
 docker compose --file compose.yaml --env-file .env --env-file .release pull
 docker compose --file compose.yaml --env-file .env --env-file .release up -d --remove-orphans
-curl --retry 36 --retry-delay 10 --retry-connrefused --fail --silent \
-  --resolve "${domain_name}:443:127.0.0.1" "https://${domain_name}/api/health" >/dev/null
+if ! curl --retry 36 --retry-delay 10 --retry-connrefused --retry-all-errors \
+  --fail --silent --show-error --resolve "${domain_name}:443:127.0.0.1" \
+  "https://${domain_name}/api/health" >/dev/null; then
+  docker compose --file compose.yaml --env-file .env --env-file .release \
+    logs --no-color --tail=80 caddy backend >&2
+  exit 1
+fi
 docker image prune --force --filter 'until=168h'
