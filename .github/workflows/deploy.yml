@@ -1,0 +1,143 @@
+name: CI and deploy to EC2
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Build Go API
+        run: go build -trimpath -o /tmp/solstice-backend .
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - name: Check Python syntax
+        run: python -m compileall -q inference src
+      - name: Validate Compose configuration
+        env:
+          ECR_REGISTRY: 123456789012.dkr.ecr.us-east-1.amazonaws.com
+          COINGECKO_PRO_API_KEY: validation-only
+        run: docker compose -f compose.yaml config --quiet
+
+  build-containers:
+    if: github.event_name == 'pull_request'
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build Go API + frontend container
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.backend
+          platforms: linux/amd64
+          push: false
+      - name: Build CPU inference container
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.inference
+          platforms: linux/amd64
+          push: false
+
+  publish-and-deploy:
+    if: github.event_name != 'pull_request'
+    needs: check
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      EC2_INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID }}
+      AWS_ROLE_TO_ASSUME: ${{ secrets.AWS_ROLE_TO_ASSUME }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate deployment settings
+        run: |
+          test -n "$AWS_REGION" || { echo 'Set variable AWS_REGION'; exit 1; }
+          test -n "$EC2_INSTANCE_ID" || { echo 'Set variable EC2_INSTANCE_ID'; exit 1; }
+          test -n "$AWS_ROLE_TO_ASSUME" || { echo 'Set production secret AWS_ROLE_TO_ASSUME'; exit 1; }
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_TO_ASSUME }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - uses: aws-actions/amazon-ecr-login@v2
+      - uses: docker/setup-buildx-action@v3
+      - name: Resolve ECR registry
+        id: registry
+        run: echo "url=$(aws sts get-caller-identity --query Account --output text).dkr.ecr.${AWS_REGION}.amazonaws.com" >> "$GITHUB_OUTPUT"
+      - name: Build and push Go API + frontend image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.backend
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.registry.outputs.url }}/market-intelligence-backend:${{ github.sha }}
+          cache-from: type=gha,scope=backend
+          cache-to: type=gha,mode=max,scope=backend
+      - name: Build and push Python inference image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.inference
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.registry.outputs.url }}/market-intelligence-inference:${{ github.sha }}
+          cache-from: type=gha,scope=inference
+          cache-to: type=gha,mode=max,scope=inference
+      - name: Deploy immutable images through Systems Manager
+        env:
+          IMAGE_TAG: ${{ github.sha }}
+          ECR_REGISTRY: ${{ steps.registry.outputs.url }}
+          PARAMETER_NAME: ${{ vars.COINGECKO_SSM_PARAMETER || '/solstice/COINGECKO_PRO_API_KEY' }}
+        run: |
+          [[ "$PARAMETER_NAME" =~ ^/solstice/[A-Za-z0-9_/-]+$ ]] || { echo 'Invalid SSM parameter path'; exit 1; }
+          for attempt in $(seq 1 60); do
+            ping="$(aws ssm describe-instance-information \
+              --filters "Key=InstanceIds,Values=${EC2_INSTANCE_ID}" \
+              --query 'InstanceInformationList[0].PingStatus' --output text 2>/dev/null || true)"
+            [[ "$ping" == "Online" ]] && break
+            sleep 10
+          done
+          [[ "$ping" == "Online" ]] || { echo 'EC2 did not register as an online Systems Manager managed instance'; exit 1; }
+          script_b64="$(base64 -w0 deploy/ec2-deploy.sh)"
+          compose_b64="$(base64 -w0 compose.yaml)"
+          remote="echo ${script_b64} | base64 -d | bash -s -- '${AWS_REGION}' '${ECR_REGISTRY}' '${IMAGE_TAG}' '${PARAMETER_NAME}' '${compose_b64}'"
+          parameters="$(jq -cn --arg command "$remote" '{commands:[$command]}')"
+          command_id="$(aws ssm send-command \
+            --instance-ids "$EC2_INSTANCE_ID" \
+            --document-name AWS-RunShellScript \
+            --parameters "$parameters" \
+            --comment "Deploy ${IMAGE_TAG}" \
+            --query 'Command.CommandId' --output text)"
+          for attempt in $(seq 1 120); do
+            status="$(aws ssm get-command-invocation --command-id "$command_id" --instance-id "$EC2_INSTANCE_ID" --query Status --output text 2>/dev/null || true)"
+            case "$status" in
+              Success) echo 'EC2 deployment completed'; exit 0 ;;
+              Failed|Cancelled|TimedOut)
+                aws ssm get-command-invocation --command-id "$command_id" --instance-id "$EC2_INSTANCE_ID" --query '{status:Status,stdout:StandardOutputContent,stderr:StandardErrorContent}' --output json
+                exit 1 ;;
+            esac
+            sleep 5
+          done
+          echo 'Timed out waiting for EC2 deployment'
+          exit 1

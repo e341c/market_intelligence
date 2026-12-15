@@ -1,0 +1,39 @@
+services:
+  inference:
+    image: ${ECR_REGISTRY:?set ECR_REGISTRY}/market-intelligence-inference:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    init: true
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8001/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 90s
+      retries: 4
+    networks: [app]
+
+  backend:
+    image: ${ECR_REGISTRY:?set ECR_REGISTRY}/market-intelligence-backend:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    init: true
+    depends_on:
+      inference:
+        condition: service_healthy
+    environment:
+      PORT: "8080"
+      WEB_DIR: /app/web
+      INFERENCE_URL: http://inference:8001
+      COINGECKO_PRO_API_KEY: ${COINGECKO_PRO_API_KEY:?set COINGECKO_PRO_API_KEY in the EC2 environment file}
+      TRACKED_POOLS: ${TRACKED_POOLS:-1}
+      SIGNALS_DB: /app/data/signals.db
+    ports:
+      - "80:8080"
+    volumes:
+      - solstice-data:/app/data
+    networks: [app]
+
+volumes:
+  solstice-data:
+
+networks:
+  app:
+    driver: bridge

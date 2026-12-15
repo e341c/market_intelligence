@@ -14,19 +14,24 @@ The browser calls `/api/health`, `/api/overview`, `/api/pools`, `/api/pools/{add
 
 The OHLCV chart defaults to hourly candles. Selecting a pool filters flow and wallet requests; selecting “All pools” uses the backend's aggregate index and all-pool analytics.
 
-# Solstice backend api
+# Backend and inference local run
 
-Backend готов: `main.go` и `go.mod`, на Go 1.22 без внешних зависимостей. Код собирается, `go vet` чист, health, CORS-preflight и ответ 503 при незагруженных данных проверены. С реальным GeckoTerminal я его не гонял: из моей песочницы нет доступа к этому хосту. Так что первый настоящий прогон будет у вас.
+The Go API serves the frontend from `web/` on port `8080`. Python/PyTorch inference runs as a separate service on port `8001`; set `INFERENCE_URL` to connect them. Go requires the version in `go.mod` and stores signal history in SQLite under `data/` by default.
 
-**Запуск**
+Run from the repository root in two terminals:
+
 ```sh
-mkdir web && cp index.html app.js styles.css web/   # фронтенд раздаётся тем же сервером
-go run .                                            # PORT=8080, TRACKED_POOLS=6, WEB_DIR=./web
-INFERENCE_URL=http://localhost:8001 go run .
+PYTHONPATH=. MODELS_CONFIG=./inference/models.json \
+  uvicorn inference.server:app --host 127.0.0.1 --port 8001
 ```
-Откройте http://localhost:8080. Либо запустите фронтенд отдельно и в диалоге «Configure API» укажите `http://localhost:8080`, CORS включён.
 
-**Источник данных** — публичный GeckoTerminal (без ключа). Каждые 90 секунд сервер в фоне обновляет снимок рынка по топ-пулам Solana, а обработчики читают его из памяти. Мок-данных нет. Сразу после старта несколько десятков секунд отвечает 503 `warming_up`, пока собирается первый снимок.
+```sh
+INFERENCE_URL=http://127.0.0.1:8001 PORT=8080 WEB_DIR=./web go run .
+```
+
+Open <http://localhost:8080>. Set `COINGECKO_PRO_API_KEY` in the environment or a local `.env` file to enable the time-ranged trade history used by inference. The key must not be committed.
+
+The Go service refreshes market data on a schedule and exposes `GET /api/health`, `GET /api/signals`, `GET /api/signals/history`, model decision endpoints, and the position simulator. The inference service returns each configured target for the return, direction, volatility, MFE, and MAE models.
 
 **Эндпоинты**
 
@@ -44,17 +49,7 @@ INFERENCE_URL=http://localhost:8001 go run .
 
 Для «All pools» передайте `address=all`: объём суммируется по пулам, цена даётся равновзвешенным индексом со стартом 100.
 
-**Как считаются метрики** (формулы есть в комментариях к коду)
-- **Волатильность** — реализованная за час: корень из суммы квадратов лог-доходностей по минутным свечам. Для графика она разбита на 12 окон по 5 минут. Для карточки берётся медиана по пулам.
-- **Сигналы** — базовая momentum-модель. Импульс за 6 часов нормируется на σ часовой доходности, вероятность роста = Φ(0.5·z). Это бейзлайн, а не торговая стратегия.
-- **Model accuracy** — честный walk-forward бэктест на часовых свечах без заглядывания в будущее. Нейтральные сигналы не считаются, поле `model_samples` показывает размер выборки.
-- **Симулятор** — формула x·y=k с комиссией 0.25% и допущением, что половина ликвидности лежит на каждой стороне. Для пулов с концентрированной ликвидностью (CLMM) это грубая оценка. При размере сделки больше 5% резерва в ответе будет предупреждение.
-
-**Ограничения**
-- Метрики считаются только по отслеживаемым пулам (по умолчанию топ-6 по объёму), а не по всему рынку Solana. Лимит бесплатного API около 30 запросов в минуту, сервер держится в пределах 25.
-- Поток сделок и кошельки строятся по последним примерно 300 сделкам на пул, это указано в поле `note`. Кошельки здесь — адреса, инициировавшие свопы, без разметки «крупный игрок».
-- Окно «Last 24 hours» зафиксировано, другие периоды не поддерживаются.
-- `index.html` и `app.js` я не менял. Сейчас в них нет отрисовки данных, а README фронтенда прямо говорит, что запросы не выполняются. Могу следующим шагом дописать в `app.js` вызовы этих эндпоинтов и отрисовку карточек, графика, таблицы сигналов, симулятора и кошельков.
+The dashboard displays the model target values and combines direction/return evidence with volatility and MFE/MAE risk context. The simulator uses saved model signals for historical entries when available. Execution cost estimates use current pool depth and are approximate for concentrated-liquidity pools.
 
 # Inference
 
@@ -63,3 +58,42 @@ PYTHONPATH=./src \
 MODELS_CONFIG=./inference/models.json \
 uvicorn inference.server:app --port 8001
 ```
+
+# AWS EC2 CI/CD
+
+The GitHub Actions workflow at `.github/workflows/deploy.yml` builds and deploys the whole app to an **existing Ubuntu 24.04 x86_64 EC2 instance**:
+
+- `Dockerfile.backend` packages the Go API and `web/` frontend.
+- `Dockerfile.inference` packages the CPU PyTorch service and all configured model weights.
+- `compose.yaml` runs both services, keeps inference private to the Docker network, exposes the app on HTTP port 80, and persists SQLite in a named volume.
+- Pushes to `main` publish immutable commit-SHA images to ECR and update EC2 through AWS Systems Manager. Pull requests run the Go build and Python syntax check only.
+
+## One-time AWS setup
+
+1. In IAM, add the GitHub OIDC identity provider `https://token.actions.githubusercontent.com` with audience `sts.amazonaws.com` if the AWS account does not already have it. The stack's GitHub role trust is restricted to this repository's `main` branch. See [AWS OIDC role guidance](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_create_for-idp_oidc.html).
+2. Create a SecureString Parameter Store value for the CoinGecko key:
+
+   ```sh
+   aws ssm put-parameter --region YOUR_REGION \
+     --name /solstice/COINGECKO_PRO_API_KEY --type SecureString \
+     --value "$COINGECKO_PRO_API_KEY" --overwrite
+   ```
+
+   The EC2 instance role can read parameters under `/solstice/`; the deploy script retrieves this key on the instance and writes it to a mode-600 environment file. SecureString decryption is performed by Parameter Store using the account's default `aws/ssm` key.
+3. Confirm the existing instance is running Ubuntu 24.04 amd64, is registered as an online Systems Manager managed instance, and its security group allows inbound TCP port 80 from the clients that should reach the dashboard. Attach `AmazonSSMManagedInstanceCore` to the IAM role currently attached to that EC2. The stack adds ECR pull and Parameter Store access to that existing role; it does not replace the instance role.
+4. Create a CloudFormation stack from `deploy/ec2-stack.yaml`. It does **not** create or replace an EC2 instance. Supply `ExistingInstanceId` and the role name currently attached to that instance. `ExistingAppUrl` is optional. Leave `GitHubRepository` as `e341c/market_intelligence` unless using a different repo. The template creates ECR repositories and the GitHub OIDC deploy role, adds the narrowly scoped runtime permissions to the existing EC2 role, and targets that instance through Systems Manager. It does not change the instance security group or open SSH.
+5. Copy the stack outputs `AppInstanceId` and `GitHubActionsRoleArn`. In GitHub, create a `production` environment restricted to deployments from `main`, then set:
+
+   **Environment secret**
+
+   - `AWS_ROLE_TO_ASSUME` — stack output `GitHubActionsRoleArn`
+
+   **Environment variables**
+
+   - `AWS_REGION` — stack region
+   - `EC2_INSTANCE_ID` — stack output `AppInstanceId`
+   - `COINGECKO_SSM_PARAMETER` — `/solstice/COINGECKO_PRO_API_KEY` (optional; this is the default)
+
+6. Set `AWS_REGION` to the same region as the EC2 and stack, and `EC2_INSTANCE_ID` to the existing instance ID. Push or merge to `main`. The workflow publishes both images, sends a deployment command through Systems Manager, waits for the app health endpoint, and leaves the SQLite Docker volume in place across container updates. Open the existing instance URL on port 80.
+
+The app endpoint is HTTP. Put a TLS-terminating load balancer or reverse proxy in front of it before using a custom production domain. SQLite is stored in a named Docker volume on the existing instance's disk; back up that volume before replacing the instance.

@@ -108,7 +108,7 @@ class LoadedModel:
         args = spec.get("init_args", [len(spec["features"]), len(targets)])
         self.net = cls(*args, **spec.get("init_kwargs", {}))
         # weights_only=True: безопасная загрузка, читаются только тензоры
-        self.net.load_state_dict(torch.load(spec["weights"], weights_only=True))
+        self.net.load_state_dict(torch.load(spec["weights"], map_location="cpu", weights_only=True))
         self.net.eval()  # режим инференса
 
     @property

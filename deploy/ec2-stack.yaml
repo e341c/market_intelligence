@@ -1,0 +1,135 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Solstice ECR repositories and GitHub OIDC deployment role targeting an existing EC2 instance.
+
+Parameters:
+  ExistingInstanceId:
+    Type: String
+    Description: ID of the running Ubuntu 24.04 amd64 EC2 instance to deploy to.
+  ExistingInstanceRoleName:
+    Type: String
+    Description: IAM role name currently attached to the existing EC2 instance.
+  ExistingAppUrl:
+    Type: String
+    Default: ''
+    Description: Optional public URL or IP address for the existing instance, for example http://203.0.113.10/.
+  GitHubRepository:
+    Type: String
+    Default: e341c/market_intelligence
+    Description: GitHub owner/repository allowed to assume the deployment role.
+  CoinGeckoParameterName:
+    Type: String
+    Default: /solstice/COINGECKO_PRO_API_KEY
+
+Resources:
+  BackendRepository:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: market-intelligence-backend
+      ImageScanningConfiguration:
+        ScanOnPush: true
+      ImageTagMutability: IMMUTABLE
+      LifecyclePolicy:
+        LifecyclePolicyText: '{"rules":[{"rulePriority":1,"description":"Keep the 10 most recent image tags","selection":{"tagStatus":"any","countType":"imageCountMoreThan","countNumber":10},"action":{"type":"expire"}}]}'
+
+  InferenceRepository:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: market-intelligence-inference
+      ImageScanningConfiguration:
+        ScanOnPush: true
+      ImageTagMutability: IMMUTABLE
+      LifecyclePolicy:
+        LifecyclePolicyText: '{"rules":[{"rulePriority":1,"description":"Keep the 10 most recent image tags","selection":{"tagStatus":"any","countType":"imageCountMoreThan","countNumber":10},"action":{"type":"expire"}}]}'
+
+  ExistingInstanceRuntimePolicy:
+    Type: AWS::IAM::Policy
+    Properties:
+      PolicyName: !Sub solstice-runtime-${AWS::Region}
+      Roles:
+        - !Ref ExistingInstanceRoleName
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: PullSolsticeImages
+            Effect: Allow
+            Action: ecr:GetAuthorizationToken
+            Resource: '*'
+          - Sid: PullOnlySolsticeRepositories
+            Effect: Allow
+            Action:
+              - ecr:BatchCheckLayerAvailability
+              - ecr:BatchGetImage
+              - ecr:GetDownloadUrlForLayer
+            Resource:
+              - !GetAtt BackendRepository.Arn
+              - !GetAtt InferenceRepository.Arn
+          - Sid: ReadSolsticeApiKey
+            Effect: Allow
+            Action: ssm:GetParameter
+            Resource: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/solstice/*
+
+  GitHubActionsRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub solstice-github-deploy-${AWS::Region}
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !Sub arn:aws:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+              StringLike:
+                token.actions.githubusercontent.com:sub: !Sub repo:${GitHubRepository}:environment:production
+      Policies:
+        - PolicyName: PublishImagesAndDeployOnlyToSolstice
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: ecr:GetAuthorizationToken
+                Resource: '*'
+              - Effect: Allow
+                Action:
+                  - ecr:BatchCheckLayerAvailability
+                  - ecr:CompleteLayerUpload
+                  - ecr:DescribeImages
+                  - ecr:DescribeRepositories
+                  - ecr:InitiateLayerUpload
+                  - ecr:PutImage
+                  - ecr:UploadLayerPart
+                Resource:
+                  - !GetAtt BackendRepository.Arn
+                  - !GetAtt InferenceRepository.Arn
+              - Effect: Allow
+                Action: ssm:SendCommand
+                Resource:
+                  - !Sub arn:aws:ssm:${AWS::Region}::document/AWS-RunShellScript
+                  - !Sub arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:instance/${ExistingInstanceId}
+              - Effect: Allow
+                Action:
+                  - ssm:GetCommandInvocation
+                  - ssm:ListCommandInvocations
+                  - ssm:DescribeInstanceInformation
+                Resource: '*'
+
+Outputs:
+  AppInstanceId:
+    Description: Existing EC2 instance targeted by the GitHub deployment.
+    Value: !Ref ExistingInstanceId
+  ExistingInstanceRoleName:
+    Description: Existing EC2 role receiving the ECR and Parameter Store permissions above.
+    Value: !Ref ExistingInstanceRoleName
+  AppUrl:
+    Description: Optional URL provided for the existing EC2 instance.
+    Value: !Ref ExistingAppUrl
+  EcrRegistry:
+    Value: !Sub ${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com
+  GitHubActionsRoleArn:
+    Value: !GetAtt GitHubActionsRole.Arn
+  CoinGeckoParameterName:
+    Value: !Ref CoinGeckoParameterName
