@@ -93,7 +93,7 @@ jobs:
           file: Dockerfile.backend
           platforms: linux/amd64
           push: true
-          tags: ${{ steps.registry.outputs.url }}/market-intelligence-backend:${{ github.sha }}
+          tags: ${{ steps.registry.outputs.url }}/market-intelligence-backend:${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           cache-from: type=gha,scope=backend
           cache-to: type=gha,mode=max,scope=backend
       - name: Build and push Python inference image
@@ -103,12 +103,12 @@ jobs:
           file: Dockerfile.inference
           platforms: linux/amd64
           push: true
-          tags: ${{ steps.registry.outputs.url }}/market-intelligence-inference:${{ github.sha }}
+          tags: ${{ steps.registry.outputs.url }}/market-intelligence-inference:${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           cache-from: type=gha,scope=inference
           cache-to: type=gha,mode=max,scope=inference
       - name: Deploy immutable images through Systems Manager
         env:
-          IMAGE_TAG: ${{ github.sha }}
+          IMAGE_TAG: ${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           ECR_REGISTRY: ${{ steps.registry.outputs.url }}
           PARAMETER_NAME: ${{ vars.COINGECKO_SSM_PARAMETER || '/solstice/COINGECKO_PRO_API_KEY' }}
         run: |
