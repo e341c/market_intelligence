@@ -1,4 +1,4 @@
-module solstice-backend
+module qmeridian-backend
 
 go 1.25.0
 

@@ -1,4 +1,4 @@
-/* Solstice v3: тёмная тема аналитической платформы */
+/* qMeridian: dark theme for the market analytics dashboard */
 
 /* Токены: покупка зелёная, продажа красная, акцент янтарный */
 :root { --bg:#0b0e13; --panel:#11151c; --panel2:#151a23; --line:rgba(255,255,255,.08); --text:#e7eaf0; --muted:#8b93a3;

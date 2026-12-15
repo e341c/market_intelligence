@@ -2,6 +2,7 @@ FROM python:3.10-slim-bookworm
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PYTHONPATH=/app \
     MODELS_CONFIG=/app/inference/models.json OMP_NUM_THREADS=2 MKL_NUM_THREADS=2
 WORKDIR /app
+COPY requirements-inference.txt ./
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --system --uid 10001 --create-home app
@@ -10,8 +11,7 @@ RUN python -m pip install --no-cache-dir --retries 5 --timeout 120 \
     --extra-index-url https://download.pytorch.org/whl/cpu \
     'torch==2.5.1+cpu'
 RUN python -m pip install --no-cache-dir --retries 5 --timeout 120 \
-    numpy==1.26.4 pandas==2.2.3 fastapi==0.115.6 \
-    pydantic==2.10.4 uvicorn==0.34.0 altair==5.5.0 matplotlib==3.10.0
+    -r requirements-inference.txt
 COPY inference ./inference
 COPY src ./src
 COPY artifacts/models ./artifacts/models

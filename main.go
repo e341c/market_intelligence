@@ -1,4 +1,4 @@
-// Solstice backend: JSON API для дашборда Solana (пулы, поток сделок,
+// qMeridian backend: JSON API для аналитики Solana (пулы, поток сделок,
 // волатильность, сигналы модели, симулятор исполнения, кошельки).
 // Источник данных: GeckoTerminal для пулов/OHLCV и CoinGecko Pro для trades по диапазону времени.
 package main
@@ -1412,6 +1412,6 @@ func main() {
 	mux.Handle("/", http.FileServer(http.Dir(env("WEB_DIR", "."))))
 
 	addr := ":" + env("PORT", "8080")
-	log.Printf("Solstice backend слушает %s, отслеживаем %d пулов", addr, n)
+	log.Printf("qMeridian backend listening on %s; tracking %d pools", addr, n)
 	log.Fatal(http.ListenAndServe(addr, withCORS(mux)))
 }

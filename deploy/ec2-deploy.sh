@@ -5,7 +5,9 @@ region="$1"
 registry="$2"
 image_tag="$3"
 parameter_name="$4"
-compose_b64="$5"
+domain_name="$5"
+caddyfile_b64="$6"
+compose_b64="$7"
 app_dir=/opt/market-intelligence
 
 export AWS_DEFAULT_REGION="$region"
@@ -31,14 +33,17 @@ aws ecr get-login-password --region "$region" \
 api_key="$(aws ssm get-parameter --name "$parameter_name" --with-decryption --query Parameter.Value --output text)"
 umask 077
 printf 'COINGECKO_PRO_API_KEY=%s\nTRACKED_POOLS=1\n' "$api_key" > "$app_dir/.env"
-printf 'ECR_REGISTRY=%s\nIMAGE_TAG=%s\n' "$registry" "$image_tag" > "$app_dir/.release"
+printf 'ECR_REGISTRY=%s\nIMAGE_TAG=%s\nDOMAIN_NAME=%s\n' "$registry" "$image_tag" "$domain_name" > "$app_dir/.release"
+printf '%s' "$caddyfile_b64" | base64 -d > "$app_dir/Caddyfile"
 printf '%s' "$compose_b64" | base64 -d > "$app_dir/compose.yaml"
 unset api_key
+unset caddyfile_b64
 unset compose_b64
 
 cd "$app_dir"
 docker compose --file compose.yaml --env-file .env --env-file .release config --quiet
 docker compose --file compose.yaml --env-file .env --env-file .release pull
 docker compose --file compose.yaml --env-file .env --env-file .release up -d --remove-orphans
-curl --retry 36 --retry-delay 10 --retry-connrefused --fail --silent http://127.0.0.1/api/health >/dev/null
+curl --retry 36 --retry-delay 10 --retry-connrefused --fail --silent \
+  --resolve "${domain_name}:443:127.0.0.1" "https://${domain_name}/api/health" >/dev/null
 docker image prune --force --filter 'until=168h'

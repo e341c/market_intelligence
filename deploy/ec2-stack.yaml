@@ -1,5 +1,5 @@
 AWSTemplateFormatVersion: '2010-09-09'
-Description: Solstice ECR repositories and GitHub OIDC deployment role targeting an existing EC2 instance.
+Description: qMeridian ECR repositories and deployment permissions targeting an existing EC2 instance.
 
 Parameters:
   ExistingInstanceId:

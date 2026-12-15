@@ -1,100 +1,139 @@
-# Solstice frontend
+# qMeridian
 
-Responsive dashboard wired to the Solstice Go JSON API. Frontend files live in `web/`, matching the backend's default `WEB_DIR=./web`.
+qMeridian is a Solana DEX market-analytics dashboard. It combines live pool and trade-flow data with PyTorch forecasts, model consensus, and a position simulator.
 
-## Run with the backend
+## What it does
 
-Start the Go backend from the directory containing its Go source. It serves the frontend on port `8080` by default. Set `PORT` or `WEB_DIR` if needed.
+- Tracks Solana liquidity pools and displays price, volume, volatility, and buy/sell pressure.
+- Runs return, direction, volatility, MFE, and MAE models over recent market features.
+- Builds combined signals by forecast horizon and stores model predictions and signals in SQLite.
+- Simulates entries and exits with estimated execution costs, take-profit, and stop-loss levels.
+- Serves the web dashboard and JSON API from one Go process.
 
-Open <http://localhost:8080>.
+## Run locally
 
-## API integration
+### Requirements
 
-The browser calls `/api/health`, `/api/overview`, `/api/pools`, `/api/pools/{address}/ohlcv`, `/api/flow`, `/api/volatility`, `/api/signals`, `/api/wallets`, and `POST /api/simulate`. The simulator sends `{ "pool": "...", "side": "buy|sell", "size_sol": 0 }`. By default requests use the current site origin; the API dialog can store a different base URL in local storage.
+- Go version `1.25` or newer, as declared in `go.mod`.
+- Python `3.10`.
+- A CoinGecko Pro API key for timestamp-ranged trades and complete trade-flow features. Without it, the API still starts, but trade history and some live model signals are unavailable.
+- The model weights under `artifacts/models/` (included in this repository).
 
-The OHLCV chart defaults to hourly candles. Selecting a pool filters flow and wallet requests; selecting “All pools” uses the backend's aggregate index and all-pool analytics.
-
-# Backend and inference local run
-
-The Go API serves the frontend from `web/` on port `8080`. Python/PyTorch inference runs as a separate service on port `8001`; set `INFERENCE_URL` to connect them. Go requires the version in `go.mod` and stores signal history in SQLite under `data/` by default.
-
-Run from the repository root in two terminals:
+### 1. Configure the API key
 
 ```sh
+cp .env.example .env
+```
+
+Edit `.env` and set `COINGECKO_PRO_API_KEY`. Keep `.env` private; it is git-ignored.
+
+### 2. Install inference dependencies
+
+Create a virtual environment and install the CPU-only PyTorch wheel plus the pinned service dependencies:
+
+```sh
+go mod download
+
+python3.10 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install --no-cache-dir --index-url https://pypi.org/simple \
+  --extra-index-url https://download.pytorch.org/whl/cpu 'torch==2.5.1+cpu'
+python -m pip install --no-cache-dir -r requirements-inference.txt
+```
+
+### 3. Start inference and the dashboard
+
+In terminal 1, from the repository root:
+
+```sh
+source .venv/bin/activate
 PYTHONPATH=. MODELS_CONFIG=./inference/models.json \
   uvicorn inference.server:app --host 127.0.0.1 --port 8001
 ```
+
+In terminal 2, from the repository root:
 
 ```sh
 INFERENCE_URL=http://127.0.0.1:8001 PORT=8080 WEB_DIR=./web go run .
 ```
 
-Open <http://localhost:8080>. Set `COINGECKO_PRO_API_KEY` in the environment or a local `.env` file to enable the time-ranged trade history used by inference. The key must not be committed.
+Open <http://localhost:8080>. Check <http://localhost:8080/api/health> for backend status and <http://localhost:8001/health> for the loaded models. The backend writes signal history to `data/signals.db` by default.
 
-The Go service refreshes market data on a schedule and exposes `GET /api/health`, `GET /api/signals`, `GET /api/signals/history`, model decision endpoints, and the position simulator. The inference service returns each configured target for the return, direction, volatility, MFE, and MAE models.
+## Configuration
 
-**Эндпоинты**
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `COINGECKO_PRO_API_KEY` | Read from `.env` if not exported | CoinGecko Pro trade history |
+| `INFERENCE_URL` | Disabled | Inference service URL, such as `http://127.0.0.1:8001` |
+| `PORT` | `8080` | Go HTTP server port |
+| `WEB_DIR` | `.` | Directory containing the frontend files |
+| `TRACKED_POOLS` | `1` | Number of top pools to track (1–20) |
+| `SIGNALS_DB` | `data/signals.db` | SQLite database path |
+| `MODELS_CONFIG` | `inference/models.json` | Model configuration file |
 
-| Панель фронтенда | Эндпоинт |
-|---|---|
-| статус «API CONNECTED» | `GET /api/health` |
-| 4 карточки сверху | `GET /api/overview` |
-| выпадающий список «All pools» | `GET /api/pools` |
-| Pool performance (OHLCV и объём) | `GET /api/pools/{address}/ohlcv?timeframe=&aggregate=&limit=` |
-| Trade flow | `GET /api/flow?pool=` |
-| Market volatility | `GET /api/volatility` |
-| Latest model signals | `GET /api/signals` |
-| Execution simulator | `POST /api/simulate` с телом `{pool, side, size_sol}` или `{..., size_usd}` |
-| Wallet activity | `GET /api/wallets?pool=&limit=` |
+## API
 
-Для «All pools» передайте `address=all`: объём суммируется по пулам, цена даётся равновзвешенным индексом со стартом 100.
+The frontend uses the same-origin API. Main endpoints:
 
-The dashboard displays the model target values and combines direction/return evidence with volatility and MFE/MAE risk context. The simulator uses saved model signals for historical entries when available. Execution cost estimates use current pool depth and are approximate for concentrated-liquidity pools.
+| Method | Path | Description |
+| --- | --- | --- |
+| `GET` | `/api/health` | Backend health |
+| `GET` | `/api/overview` | Market summary |
+| `GET` | `/api/pools` | Tracked pools |
+| `GET` | `/api/pools/{address}/ohlcv` | OHLCV candles |
+| `GET` | `/api/flow?pool={address}` | Trade-flow summary |
+| `GET` | `/api/flowseries?pool={address}` | Trade-flow time series |
+| `GET` | `/api/volatility` | Volatility summary |
+| `GET` | `/api/signals` | Latest model forecasts and combined signals |
+| `GET` | `/api/signals/history` | Stored signal history |
+| `GET` | `/api/wallets?pool={address}` | Wallet activity |
+| `POST` | `/api/simulate` | Swap cost estimate |
+| `POST` | `/api/simulate/position` | Historical position simulation |
+| `POST` | `/api/predict` | Request fresh model predictions |
+| `POST` | `/api/decision` | Request a combined model decision |
 
-# Inference
+Pool-specific endpoints accept the pool address returned by `/api/pools`. The UI's simulator submits `{ "pool": "…", "side": "buy|sell", "size_sol": 0 }` or a USD notional.
 
+## CI/CD to the existing EC2 instance
+
+The workflow in `.github/workflows/deploy.yml` builds the Go/frontend and CPU inference images, publishes them to ECR, then deploys through Systems Manager. It does not create an EC2 instance. Pull requests run build and configuration checks; pushes to `main` deploy.
+
+### AWS prerequisites
+
+1. The EC2 instance must be Ubuntu/Debian amd64, have a public route, and be online in Systems Manager. Attach `AmazonSSMManagedInstanceCore` to the instance's IAM role so SSM Agent uses the instance role. The CloudFormation stack adds ECR pull and `/solstice/*` Parameter Store access to that role.
+2. Create the CloudFormation stack from `deploy/ec2-stack.yaml`, supplying the existing instance ID and the IAM role attached to it. The stack creates ECR repositories and permissions; it does not create or replace the instance or change its security group.
+3. Store the CoinGecko key as a SecureString at `/solstice/COINGECKO_PRO_API_KEY` (or set the GitHub variable `COINGECKO_SSM_PARAMETER` to another path under `/solstice/`).
+4. Create a GitHub Actions IAM user without console access. Attach a customer-managed policy based on `deploy/github-actions-access-key-policy.json`. It is scoped to this repository's ECR repositories and the existing EC2 instance. Adjust its ARNs if those resources differ. Create an access key for the user.
+5. In GitHub, create a `production` environment restricted to the `main` branch. Add these environment secrets:
+   - `AWS_ACCESS_KEY_ID`
+   - `AWS_SECRET_ACCESS_KEY`
+
+   Add these environment variables:
+   - `AWS_REGION` — AWS region hosting the EC2 instance and stack.
+   - `EC2_INSTANCE_ID` — existing EC2 instance ID.
+   - `DOMAIN_NAME` — public DNS name for the dashboard, for example `app.example.com`.
+   - `COINGECKO_SSM_PARAMETER` — optional; defaults to `/solstice/COINGECKO_PRO_API_KEY`.
+
+### DNS and HTTPS
+
+Create an `A` record at the DNS provider pointing `DOMAIN_NAME` to the EC2 public IPv4 address. Allow inbound TCP ports 80 and 443 in the instance security group. On deployment, Caddy reverse-proxies to the private backend, obtains and renews the public TLS certificate, and redirects HTTP to HTTPS. No load balancer is required. The DNS provider can be free; domain registration and the existing EC2 instance may still incur charges.
+
+Push or merge to `main` to deploy. The app URL is `https://<DOMAIN_NAME>`. SQLite and Caddy certificate data persist in Docker volumes across deployments. Back up the database volume before replacing the EC2 instance.
+
+### Existing resource names
+
+The deployed AWS resources and SSM parameter retain legacy `solstice` names to preserve the existing CloudFormation stack, EC2 permissions, and data volume. The product and dashboard branding is qMeridian.
+
+## Repository layout
+
+```text
+web/                    Static dashboard
+main.go                 Go API and market-data collector
+inference/              PyTorch inference service and model configuration
+src/features/           Training-aligned inference feature builders
+artifacts/models/        Model weights
+compose.yaml             EC2 services and Caddy reverse proxy
+deploy/                  CloudFormation and deployment scripts
+.github/workflows/       CI/CD workflow
 ```
-PYTHONPATH=./src \
-MODELS_CONFIG=./inference/models.json \
-uvicorn inference.server:app --port 8001
-```
-
-# AWS EC2 CI/CD
-
-The GitHub Actions workflow at `.github/workflows/deploy.yml` builds and deploys the whole app to an **existing Ubuntu 24.04 x86_64 EC2 instance**:
-
-- `Dockerfile.backend` packages the Go API and `web/` frontend.
-- `Dockerfile.inference` packages the CPU PyTorch service and all configured model weights.
-- `compose.yaml` runs both services, keeps inference private to the Docker network, exposes the app on HTTP port 80, and persists SQLite in a named volume.
-- Pushes to `main` publish immutable commit-SHA images to ECR and update EC2 through AWS Systems Manager. Pull requests run the Go build and Python syntax check only.
-
-## One-time AWS setup
-
-1. Create a SecureString Parameter Store value for the CoinGecko key:
-
-   ```sh
-   aws ssm put-parameter --region YOUR_REGION \
-     --name /solstice/COINGECKO_PRO_API_KEY --type SecureString \
-     --value "$COINGECKO_PRO_API_KEY" --overwrite
-   ```
-
-   The EC2 instance role can read parameters under `/solstice/`; the deploy script retrieves this key on the instance and writes it to a mode-600 environment file. SecureString decryption is performed by Parameter Store using the account's default `aws/ssm` key.
-2. Confirm the existing instance is running Ubuntu 24.04 amd64, is registered as an online Systems Manager managed instance, and its security group allows inbound TCP port 80 from the clients that should reach the dashboard. Attach `AmazonSSMManagedInstanceCore` to the IAM role currently attached to that EC2. The stack adds ECR pull and Parameter Store access to that existing role; it does not replace the instance role.
-3. Create a CloudFormation stack from `deploy/ec2-stack.yaml`. It does **not** create or replace an EC2 instance. Supply `ExistingInstanceId` and the role name currently attached to that instance. `ExistingAppUrl` is optional. Leave `GitHubRepository` as `e341c/market_intelligence` unless using a different repo. The template creates ECR repositories and adds runtime permissions to the existing EC2 role. It does not change the instance security group or open SSH. The stack also contains a GitHub OIDC role, which the access-key workflow below does not use.
-4. In IAM, create a customer-managed policy using `deploy/github-actions-access-key-policy.json`, then create an IAM user for GitHub Actions without console access and attach only this policy. The policy is scoped to this account's two ECR repositories and the existing EC2 instance. For a different account, region, instance ID, or repository names, update the ARNs in the policy before creating it. Create one access key for this user and copy both values immediately; AWS will not show the secret key again.
-5. In GitHub, create a `production` environment restricted to deployments from `main`, then set:
-
-   **Environment secrets**
-
-   - `AWS_ACCESS_KEY_ID` — access key ID from the IAM user
-   - `AWS_SECRET_ACCESS_KEY` — secret access key from the IAM user
-
-   **Environment variables**
-
-   - `AWS_REGION` — stack region
-   - `EC2_INSTANCE_ID` — stack output `AppInstanceId`
-   - `COINGECKO_SSM_PARAMETER` — `/solstice/COINGECKO_PRO_API_KEY` (optional; this is the default)
-
-6. Set `AWS_REGION` to the same region as the EC2 and stack, and `EC2_INSTANCE_ID` to the existing instance ID. Push or merge to `main`. The workflow publishes both images, sends a deployment command through Systems Manager, waits for the app health endpoint, and leaves the SQLite Docker volume in place across container updates. Open the existing instance URL on port 80. Rotate the IAM access key periodically; if exposed, deactivate it immediately and replace the GitHub secrets.
-
-The app endpoint is HTTP. Put a TLS-terminating load balancer or reverse proxy in front of it before using a custom production domain. SQLite is stored in a named Docker volume on the existing instance's disk; back up that volume before replacing the instance.

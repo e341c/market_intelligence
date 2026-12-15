@@ -1,8 +1,9 @@
-// Solstice v3: платформа аналитики и симуляции для Solana DEX.
+// qMeridian: analytics and simulation for Solana DEX markets.
 // Экраны: Market (карта потока и рейтинг дисбаланса), Workbench (график + симулятор позиции + аналитика), Models (выходы моделей и точность).
 
 // Ключ localStorage с адресом API (можно задать через ?api=https://host).
-const API_KEY = 'solstice.apiBaseUrl';
+const API_KEY = 'qmeridian.apiBaseUrl';
+const LEGACY_API_KEY = 'solstice.apiBaseUrl';
 // Период автообновления, мс (совпадает с циклом бэкенда).
 const REFRESH_MS = 90_000;
 // Подписи уровня волатильности 1..5.
@@ -31,7 +32,9 @@ const state = { view: 'market', pool: '', tf: '1m', side: 'buy', overview: null,
 function apiBase() {
   const q = new URLSearchParams(location.search).get('api');
   if (q) localStorage.setItem(API_KEY, q.replace(/\/$/, ''));
-  return (localStorage.getItem(API_KEY) || location.origin).replace(/\/$/, '');
+  const saved = localStorage.getItem(API_KEY) || localStorage.getItem(LEGACY_API_KEY);
+  if (saved && !localStorage.getItem(API_KEY)) localStorage.setItem(API_KEY, saved);
+  return (saved || location.origin).replace(/\/$/, '');
 }
 // Запрос к API; при ошибке бросает Error с текстом из поля error.
 async function api(path, options = {}) {

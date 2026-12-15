@@ -152,7 +152,7 @@ def load_models() -> dict:
 
 
 MODELS = load_models()
-app = FastAPI(title="Solstice inference")
+app = FastAPI(title="qMeridian inference")
 # Логгер uvicorn: сообщения попадают в тот же терминал, что и access-лог.
 log = logging.getLogger("uvicorn.error")
 

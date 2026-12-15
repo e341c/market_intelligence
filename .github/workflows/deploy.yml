@@ -19,7 +19,7 @@ jobs:
           go-version-file: go.mod
           cache: true
       - name: Build Go API
-        run: go build -trimpath -o /tmp/solstice-backend .
+        run: go build -trimpath -o /tmp/qmeridian-backend .
       - uses: actions/setup-python@v5
         with:
           python-version: "3.10"
@@ -29,6 +29,7 @@ jobs:
         env:
           ECR_REGISTRY: 123456789012.dkr.ecr.us-east-1.amazonaws.com
           COINGECKO_PRO_API_KEY: validation-only
+          DOMAIN_NAME: qmeridian-validation.example
         run: docker compose -f compose.yaml config --quiet
 
   build-containers:
@@ -111,8 +112,10 @@ jobs:
           IMAGE_TAG: ${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           ECR_REGISTRY: ${{ steps.registry.outputs.url }}
           PARAMETER_NAME: ${{ vars.COINGECKO_SSM_PARAMETER || '/solstice/COINGECKO_PRO_API_KEY' }}
+          DOMAIN_NAME: ${{ vars.DOMAIN_NAME }}
         run: |
           [[ "$PARAMETER_NAME" =~ ^/solstice/[A-Za-z0-9_/-]+$ ]] || { echo 'Invalid SSM parameter path'; exit 1; }
+          [[ "$DOMAIN_NAME" =~ ^[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]] || { echo 'Set production variable DOMAIN_NAME to your public hostname, for example app.example.com'; exit 1; }
           for attempt in $(seq 1 60); do
             ping="$(aws ssm describe-instance-information \
               --filters "Key=InstanceIds,Values=${EC2_INSTANCE_ID}" \
@@ -123,7 +126,8 @@ jobs:
           [[ "$ping" == "Online" ]] || { echo 'EC2 did not register as an online Systems Manager managed instance'; exit 1; }
           script_b64="$(base64 -w0 deploy/ec2-deploy.sh)"
           compose_b64="$(base64 -w0 compose.yaml)"
-          remote="echo ${script_b64} | base64 -d | bash -s -- '${AWS_REGION}' '${ECR_REGISTRY}' '${IMAGE_TAG}' '${PARAMETER_NAME}' '${compose_b64}'"
+          caddyfile_b64="$(base64 -w0 Caddyfile)"
+          remote="echo ${script_b64} | base64 -d | bash -s -- '${AWS_REGION}' '${ECR_REGISTRY}' '${IMAGE_TAG}' '${PARAMETER_NAME}' '${DOMAIN_NAME}' '${caddyfile_b64}' '${compose_b64}'"
           parameters="$(jq -cn --arg command "$remote" '{commands:[$command]}')"
           command_id="$(aws ssm send-command \
             --instance-ids "$EC2_INSTANCE_ID" \

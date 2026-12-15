@@ -25,14 +25,34 @@ services:
       COINGECKO_PRO_API_KEY: ${COINGECKO_PRO_API_KEY:?set COINGECKO_PRO_API_KEY in the EC2 environment file}
       TRACKED_POOLS: ${TRACKED_POOLS:-1}
       SIGNALS_DB: /app/data/signals.db
-    ports:
-      - "80:8080"
+    expose:
+      - "8080"
     volumes:
       - solstice-data:/app/data
     networks: [app]
 
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    init: true
+    depends_on:
+      - backend
+    environment:
+      DOMAIN_NAME: ${DOMAIN_NAME:?set DOMAIN_NAME in the production environment}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    networks: [app]
+
 volumes:
   solstice-data:
+  caddy-data:
+  caddy-config:
 
 networks:
   app:
