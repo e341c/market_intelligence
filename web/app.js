@@ -50,6 +50,7 @@ const usd = (v) => (ok(v) ? new Intl.NumberFormat('en-US', { style: 'currency', 
 const usdFull = (v) => (ok(v) ? `${Number(v) < 0 ? '−' : '+'}$${Math.abs(Number(v)).toFixed(2)}` : '—');
 const signed = (v, d = 1) => (ok(v) ? `${Number(v) >= 0 ? '+' : ''}${Number(v).toFixed(d)}` : '—');
 const bp = (v) => (ok(v) ? `${signed(v)} bp` : '—');
+const pct = (v) => (ok(v) ? `${(Number(v) * 100).toFixed(1)}%` : '—');
 const tone = (v) => (!ok(v) || Number(v) === 0 ? 'flat' : Number(v) > 0 ? 'buy' : 'sell');
 const cap = (s) => String(s).charAt(0).toUpperCase() + String(s).slice(1);
 const price = (v) => (ok(v) ? Number(v).toFixed(Number(v) >= 100 ? 2 : Number(v) >= 1 ? 3 : 6) : '—');
@@ -451,6 +452,59 @@ function renderAccuracy() {
   box.append(el('p', 'note', 'Each row is one model target at one forecast horizon. A hit rate near 50% means no edge over a coin flip. Average trade excludes fees and slippage, so compare it with the round-trip cost.'));
 }
 
+// Immutable offline holdout report: different from rolling live prediction accuracy.
+function renderQuality(report) {
+  const host = $('quality-body'); host.replaceChildren();
+  if (!report?.protocol || !Array.isArray(report.results) || !report.results.length) {
+    host.append(el('p', 'hint', 'No saved holdout report is available.')); return;
+  }
+  const p = report.protocol, test = p.test;
+  const date = (s) => new Date(s).toLocaleDateString('en-US', { timeZone: 'UTC', year: 'numeric', month: 'short', day: 'numeric' });
+  const meta = el('div', 'quality-meta');
+  meta.append(el('b', null, `Test holdout · ${date(test.start_utc)} – ${date(test.end_utc)} UTC`),
+    el('span', null, `${Number(test.n).toLocaleString()} rows · ${Number(p.train.n).toLocaleString()} train · ${Number(p.validation.n).toLocaleString()} validation · ${p.purge_gap_rows}-row purge gap`));
+  host.append(meta);
+  host.append(el('p', 'quality-protocol', `Protocol: ${p.split}. Inputs use no fitted scaler; targets are excluded from model features. Test samples are not used for gradient updates or normalization. Baselines are computed from train only.`));
+  if (p.test_selection_caveat) host.append(el('p', 'quality-caveat', p.test_selection_caveat));
+
+  const grouped = new Map();
+  report.results.forEach((r) => { if (!grouped.has(r.model)) grouped.set(r.model, []); grouped.get(r.model).push(r); });
+  grouped.forEach((rows, name) => {
+    const section = el('details', 'quality-model');
+    const first = rows[0];
+    section.append(el('summary', null, `${name} · ${first.kind === 'direction' ? 'direction classification' : 'regression'} · ${rows.length} horizons`));
+    const wrap = el('div', 'scroll quality-table-wrap'), table = el('table'), head = el('tr');
+    const classification = first.kind === 'direction';
+    const headers = classification
+      ? ['HORIZON', 'N SCORED', 'ACCURACY', 'PRECISION ↑', 'RECALL ↑', 'F1 ↑', 'BASELINE ACC.']
+      : ['HORIZON', 'N TEST', 'MAE (BP)', 'RMSE (BP)', 'BASE MAE', 'BASE RMSE', 'MAE SKILL'];
+    headers.forEach((label) => head.append(el('th', null, label)));
+    const thead = el('thead'); thead.append(head); table.append(thead);
+    const tbody = el('tbody');
+    rows.sort((a, b) => a.horizon_min - b.horizon_min).forEach((r) => {
+      const tr = el('tr'), m = r.metrics, b = r.baseline || {};
+      const cells = classification
+        ? [`${r.horizon_min}m`, `${Number(r.n_test).toLocaleString()}${r.n_test_neutral_excluded ? ` (${r.n_test_neutral_excluded} neutral skipped)` : ''}`,
+          pct(m.accuracy), pct(m.precision_up), pct(m.recall_up), pct(m.f1_up), pct(b.accuracy)]
+        : [`${r.horizon_min}m`, Number(r.n_test).toLocaleString(), bp(m.mae_bp), bp(m.rmse_bp), bp(m.baseline_mae_bp), bp(m.baseline_rmse_bp), pct(m.mae_skill_vs_baseline)];
+      cells.forEach((value) => tr.append(el('td', null, String(value))));
+      tbody.append(tr);
+    });
+    table.append(tbody); wrap.append(table); section.append(wrap); host.append(section);
+  });
+  host.append(el('p', 'note quality-footnote', 'Regression skill = 1 − model error / baseline error; above 0 beats the train-mean baseline. Direction scores are binary up/down metrics on non-neutral test labels; precision, recall, and F1 treat “up” as the positive class.'));
+}
+
+async function loadQuality() {
+  try {
+    const response = await fetch('./model-quality.json', { cache: 'no-cache' });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    renderQuality(await response.json());
+  } catch (error) {
+    $('quality-body').replaceChildren(el('p', 'hint', `Holdout report unavailable: ${error.message}`));
+  }
+}
+
 // ---------- Загрузка и события ----------
 
 // Загружает подробности выбранного пула и обновляет все блоки, которые от них зависят.
@@ -517,4 +571,5 @@ window.addEventListener('hashchange', route);
 
 route();
 loadAll();
+loadQuality();
 setInterval(loadAll, REFRESH_MS);

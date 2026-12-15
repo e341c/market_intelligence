@@ -1,0 +1,2 @@
+# Additional optional dependency for reading the local parquet training dataset.
+pyarrow

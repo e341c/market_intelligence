@@ -1,30 +1,28 @@
 [
   {
-    "name": "linear_logret_1m_5m_15m",
+    "name": "linear_logret_1m_5m_15m_30m_60m",
     "kind": "return",
-    "class": "src.models.direction:LinearModel",
-    "weights": "./artifacts/models/log_return_1m-60m_model_weights.pth",
+    "class": "src.models.linear:LinearModel",
+    "weights": "./artifacts/models/log_return_no_time_1m-60m_model_weights.pth",
     "features": [
       "return_1m_log",
       "return_5m_log",
       "return_15m_log",
       "return_30m_log",
       "return_60m_log",
+
       "volatility_5m",
       "volatility_15m",
       "volatility_30m",
       "volatility_60m",
+
       "natr_14",
       "high_low_volatility",
+
       "parkinson_volatility_5m",
       "parkinson_volatility_15m",
       "parkinson_volatility_30m",
-      "parkinson_volatility_60m",
-      "hour_sin",
-      "hour_cos",
-      "day_sin",
-      "day_cos",
-      "is_weekend"
+      "parkinson_volatility_60m"
     ],
     "targets": [
       "target_return_1m",
@@ -33,13 +31,13 @@
       "target_return_30m",
       "target_return_60m"
     ],
-    "signal_target": "target_return_1m"
+    "signal_target": "target_return_5m"
   },
   {
     "name": "directional_3m_60m",
     "kind": "direction",
     "activation": "sigmoid",
-    "class": "src.models.direction:LinearModel",
+    "class": "src.models.binary:BinaryModel",
     "weights": "./artifacts/models/directional_3m_5m_15m_30m_60m_model_weights.pth",
     "features": [
       "return_1m_log",
@@ -86,7 +84,7 @@
   {
     "name": "future_volatility_5m_60m",
     "kind": "volatility",
-    "class": "src.models.direction:LinearModel",
+    "class": "src.models.linear:LinearModel",
     "weights": "./artifacts/models/future_volatility_5m_15m_30m_60m_model_weights.pth",
     "features": [
       "return_5m_log",
@@ -114,7 +112,7 @@
   {
     "name": "mfe_1m_60m",
     "kind": "mfe",
-    "class": "src.models.direction:LinearModel",
+    "class": "src.models.linear:LinearModel",
     "weights": "./artifacts/models/mfe_1m_3m_5m_10m_15m_30m_60m_model_weights.pth",
     "features": [
       "return_1m_log",
@@ -151,7 +149,7 @@
   {
     "name": "mae_1m_60m",
     "kind": "mae",
-    "class": "src.models.direction:LinearModel",
+    "class": "src.models.linear:LinearModel",
     "weights": "./artifacts/models/mae_1m_3m_5m_10m_15m_30m_60m_model_weights.pth",
     "features": [
       "return_1m_log",

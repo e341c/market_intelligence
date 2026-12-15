@@ -3,5 +3,4 @@
 **/.venv
 /data
 .env
-solstice-backend
 qmeridian-backend

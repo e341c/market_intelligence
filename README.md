@@ -10,6 +10,19 @@ qMeridian is a Solana DEX market-analytics dashboard. It combines live pool and 
 - Simulates entries and exits with estimated execution costs, take-profit, and stop-loss levels.
 - Serves the web dashboard and JSON API from one Go process.
 
+## Model quality report
+
+The **Models** page shows an offline, per-model and per-horizon holdout report alongside the separate live-accuracy tracker. It reports MAE/RMSE against a train-mean baseline for regression targets, and accuracy/precision/recall/F1 against a train-majority baseline for direction targets. The report includes the test period and observation counts.
+
+To regenerate `web/model-quality.json` for the deployed checkpoint files, make sure `data/features/training_dataset.parquet` is available and run from the repository root:
+
+```sh
+./.venv/bin/python -m pip install -r requirements-evaluation.txt
+PYTHONPATH=. .venv/bin/python inference/evaluate_quality.py
+```
+
+The evaluator mirrors the training notebook's chronological 70/15/15 split and 60-row purge gap. Model features are passed directly; the deployed models do not use a fitted scaler. The report also records an important limitation: the training notebook contains test metrics from configuration/threshold comparisons, so this is a retrospective holdout report, not a fully untouched confirmation. For a strict final claim, freeze the model and evaluate once on a later, previously unseen period.
+
 ## Run locally
 
 ### Requirements

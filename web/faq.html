@@ -153,6 +153,11 @@
         </table>
       </div>
       <p>A hit rate around 50% is coin-flip-like for a balanced sample, but hit rate alone does not measure profitability. Compare average trade with round-trip costs and consider sample size. Metrics are accumulated in memory while the backend runs; a process restart starts a fresh live-accuracy sample. The Market summary accuracy combines evaluated model/horizon observations; use the table for the horizon-specific breakdown.</p>
+      <details>
+        <summary>How is this different from the out-of-sample model quality report?</summary>
+        <p>The out-of-sample report evaluates the saved model weights on the chronological test split. Regression rows show MAE/RMSE versus a constant train-mean baseline; direction rows show accuracy, precision, recall, and F1 versus a train-majority baseline. It also displays the holdout dates, sample sizes, and split protocol. Live accuracy instead evaluates new forecasts as the backend runs.</p>
+        <p>The training notebook records test metrics while comparing configurations and thresholds. The report discloses this, so treat the current test period as retrospective holdout evidence rather than a completely untouched confirmation. A later frozen holdout is needed for that stronger claim.</p>
+      </details>
     </section>
 
     <section id="execution" class="faq-section">
