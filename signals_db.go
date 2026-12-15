@@ -142,7 +142,7 @@ func (s *signalStore) consensusHistory(pool string, limit int) (map[string]any, 
 		return nil, err
 	}
 	metricsRows.Close()
-	historyRows, err := s.db.Query(`SELECT c.pool_address,c.pool,c.as_of,c.horizon_min,c.side,c.score,c.expected_return_bps,o.actual_return_bps,o.hit,o.checked_at,c.details_json FROM combined_signals c LEFT JOIN consensus_outcomes o ON o.pool_address=c.pool_address AND o.as_of=c.as_of AND o.horizon_min=c.horizon_min WHERE (?='' OR c.pool_address=?) ORDER BY c.as_of DESC,c.horizon_min LIMIT ?`, pool, pool, limit)
+	historyRows, err := s.db.Query(`SELECT c.pool_address,c.pool,c.as_of,c.horizon_min,c.side,c.score,c.expected_return_bps,o.actual_return_bps,o.hit,o.checked_at FROM combined_signals c LEFT JOIN consensus_outcomes o ON o.pool_address=c.pool_address AND o.as_of=c.as_of AND o.horizon_min=c.horizon_min WHERE (?='' OR c.pool_address=?) ORDER BY c.as_of DESC,c.horizon_min LIMIT ?`, pool, pool, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -154,14 +154,11 @@ func (s *signalStore) consensusHistory(pool string, limit int) (map[string]any, 
 		var score, expected float64
 		var actual sql.NullFloat64
 		var hit sql.NullInt64
-		var details string
-		if err := historyRows.Scan(&addr, &name, &asOf, &horizon, &side, &score, &expected, &actual, &hit, &checkedAt, &details); err != nil {
+		if err := historyRows.Scan(&addr, &name, &asOf, &horizon, &side, &score, &expected, &actual, &hit, &checkedAt); err != nil {
 			historyRows.Close()
 			return nil, err
 		}
-		var components map[string]any
-		_ = json.Unmarshal([]byte(details), &components)
-		confidence, _ := components["confidence"].(float64)
+		confidence := math.Abs(score) // consensus confidence is strength, not a calibrated probability
 		row := map[string]any{"pool_address": addr, "pool": name, "as_of": asOf.Int64, "horizon_min": horizon, "side": side, "score": score, "confidence": confidence, "expected_return_bps": expected, "checked": actual.Valid}
 		if actual.Valid {
 			row["actual_return_bps"] = actual.Float64

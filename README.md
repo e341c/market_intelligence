@@ -10,6 +10,67 @@ qMeridian is a Solana DEX market-analytics dashboard. It combines live pool and 
 - Simulates entries and exits with estimated execution costs, take-profit, and stop-loss levels.
 - Serves the web dashboard and JSON API from one Go process.
 
+## Data attribution and sources
+
+**[Powered by CoinGecko](https://www.coingecko.com/en/api).** The running dashboard displays this linked attribution in the persistent application header; it is set in a legible 11 px font. The footer and FAQ also identify the specific data sources. qMeridian uses:
+
+- **Pool discovery and market snapshots:** GeckoTerminal's Solana Onchain API, including pool name/address, price, liquidity, volume, transaction counts, and price changes.
+- **OHLCV:** GeckoTerminal pool OHLCV endpoints, requested as minute and hourly candles in USD.
+- **Timestamped trades:** CoinGecko Pro Onchain API's time-range trade endpoint, with cursor pagination. Set `COINGECKO_PRO_API_KEY` to enable this source.
+- **Derived values:** qMeridian computes indicators, features, forecasts, consensus scores, and simulations from those inputs. Those are qMeridian outputs, not data supplied or endorsed by CoinGecko.
+
+See the [CoinGecko API terms](https://www.coingecko.com/en/api_terms) and [API documentation](https://docs.coingecko.com/reference/introduction) for source terms and endpoint details.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  GT["GeckoTerminal API<br/>Pools + OHLCV"] --> GO[Go collector and JSON API]
+  CG["CoinGecko Pro Onchain API<br/>Timestamped trades"] --> GO
+  GO --> DB[("SQLite<br/>Model and consensus history")]
+  GO --> PY[Python FastAPI inference]
+  PY --> FE["src.features.pipeline<br/>Training-aligned features"]
+  FE --> W["PyTorch checkpoints<br/>inference/models.json"]
+  PY --> GO
+  GO --> UI[Static web dashboard]
+```
+
+The Go process refreshes the market snapshot every 90 seconds. A separate trade poll runs every 20 seconds, requests the interval since the last successful timestamp with a one-minute overlap, and deduplicates results. At startup it requests a one-hour trade warmup. The in-memory trade history retains 24 hours; hourly and up to 1,000 recent minute candles are kept for inference and charting. The UI consumes the Go JSON API. When `INFERENCE_URL` is configured, Go sends completed minute candles and trade-flow coverage to the Python service; the service loads the checkpoints described in `inference/models.json` and returns predictions. Signal snapshots and settled consensus outcomes are stored in SQLite at `data/signals.db` by default.
+
+## Data and ML pipeline
+
+### Collection and feature engineering
+
+The live collector discovers the top pools by 24-hour volume from GeckoTerminal, fetches their market data and OHLCV, and fetches trades by pool and time range from CoinGecko Pro. Missing trade history is kept distinct from a verified zero-trade interval so incomplete flow data does not silently become a zero signal.
+
+Training and inference share `src.features.pipeline.build_features(ohlcv, trades)`. It aligns timestamps to UTC minute buckets, sorts and deduplicates candles, computes price/volume/time/volatility features, aligns trades to the candle grid, fills verified quiet minutes, and computes flow features. `inference/features.py` adapts live API payloads to that same builder and returns features in the exact order requested by each model in `inference/models.json`.
+
+Feature families include:
+
+- Log returns over 1, 5, 15, 30, and 60 minutes.
+- Rolling return volatility, NATR, high/low range, and Parkinson volatility.
+- Rolling/log-scaled volume features and volume change.
+- Trade-flow imbalance (`tfi`) for the current minute and rolling 5–60 minute windows.
+- UTC hour and weekday cyclic encodings, plus a weekend flag.
+
+Each model uses only the feature subset listed in its model configuration. Targets are stored separately and never supplied as model inputs.
+
+### Targets, training, and checkpoints
+
+The training workflow is documented in the notebooks and currently runs as notebook steps rather than a single training CLI:
+
+1. `notebooks/01_data_exploration.ipynb` inspects raw OHLCV/trade coverage and fills candle gaps.
+2. `notebooks/02_features_creation.ipynb` builds features through `src.features.pipeline.build_features` and writes `data/features/features.parquet`.
+3. `notebooks/03_target_engineering.ipynb` calls `src.labels.targets.add_targets` to create future return, direction, volatility, MFE, and MAE targets; it writes `data/features/training_dataset.parquet`.
+4. `notebooks/04_dataset_preparation.ipynb` validates and prepares the model dataset.
+5. `notebooks/05_models_training.ipynb` trains the configured return, direction, future-volatility, MFE, and MAE PyTorch models, evaluates them on chronological splits, and saves state dictionaries. `inference/models.json` records the checkpoint path, model class, ordered inputs, and targets used by inference.
+
+The training notebook uses a chronological 70% train / 15% validation / 15% test split and a 60-row purge gap around split boundaries. The inference service does not fit or apply a scaler; it passes configured features directly to the saved model. Raw datasets are not committed to this repository (`data/` is git-ignored), and training is not required to run the app because the configured checkpoints are provided under `artifacts/models/`. To reproduce training, first obtain the required historical data and generated parquet files, configure the pool/date constants in the data notebooks, then execute the notebooks in order in a Python environment with Jupyter, PyTorch, pandas, NumPy, PyArrow, and the CoinGecko SDK available.
+
+### Evaluation
+
+`inference/evaluate_quality.py` loads the checkpoints configured for deployment and recomputes per-target metrics from `data/features/training_dataset.parquet`. Regression metrics are MAE/RMSE versus a train-mean baseline; direction metrics are accuracy/precision/recall/F1 versus a train-majority baseline. Results are written to `web/model-quality.json`. See [Model quality report](#model-quality-report) for the command and evaluation caveat.
+
 ## Model quality report
 
 The **Models** page shows an offline, per-model and per-horizon holdout report alongside the separate live-accuracy tracker. It reports MAE/RMSE against a train-mean baseline for regression targets, and accuracy/precision/recall/F1 against a train-majority baseline for direction targets. The report includes the test period and observation counts.
@@ -99,7 +160,8 @@ The frontend uses the same-origin API. Main endpoints:
 | `GET` | `/api/flowseries?pool={address}` | Trade-flow time series |
 | `GET` | `/api/volatility` | Volatility summary |
 | `GET` | `/api/signals` | Latest model forecasts and combined signals |
-| `GET` | `/api/signals/history` | Stored signal history |
+| `GET` | `/api/signals/history` | Stored model and consensus signal history |
+| `GET` | `/api/signals/consensus` | Consensus history, settled outcomes, and per-horizon hit rate |
 | `GET` | `/api/wallets?pool={address}` | Wallet activity |
 | `POST` | `/api/simulate` | Swap cost estimate |
 | `POST` | `/api/simulate/position` | Historical position simulation |
@@ -141,12 +203,16 @@ The deployed AWS resources and SSM parameter retain legacy `solstice` names to p
 ## Repository layout
 
 ```text
-web/                    Static dashboard and in-app FAQ guide
-main.go                 Go API and market-data collector
-inference/              PyTorch inference service and model configuration
-src/features/           Training-aligned inference feature builders
-artifacts/models/        Model weights
-compose.yaml             EC2 services and Caddy reverse proxy
-deploy/                  CloudFormation and deployment scripts
-.github/workflows/       CI/CD workflow
+web/                    Static dashboard, in-app FAQ, and holdout report
+main.go                 Go API, GeckoTerminal collector, and CoinGecko trade client
+inference/              FastAPI inference service, feature adapter, and quality evaluator
+src/features/           Shared feature engineering pipeline used in training and inference
+src/labels/             Future return, direction, volatility, MFE, and MAE targets
+src/models/             PyTorch model definitions
+notebooks/              Exploration, feature, target, dataset, and training workflow
+artifacts/models/       PyTorch checkpoint weights
+signals_db.go           SQLite storage for predictions, consensus, and settled outcomes
+compose.yaml            EC2 services and Caddy reverse proxy
+deploy/                 CloudFormation and deployment scripts
+.github/workflows/      CI/CD workflow
 ```

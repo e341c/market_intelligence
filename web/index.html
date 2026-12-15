@@ -17,7 +17,7 @@
     <nav class="tabs" aria-label="Views">
       <a href="#market" data-view="market">Market</a><a href="#pool" data-view="pool">Workbench</a><a href="#models" data-view="models">Models</a><a href="./faq.html">FAQ</a>
     </nav>
-    <div class="top-right"><label class="sr-only" for="pool-select">Pool</label><select id="pool-select"></select><span id="api-status" class="badge off" role="status" aria-live="polite">CONNECTING</span></div>
+    <div class="top-right"><a class="attribution-link" href="https://www.coingecko.com/en/api" target="_blank" rel="noopener noreferrer">Powered by CoinGecko</a><label class="sr-only" for="pool-select">Pool</label><select id="pool-select"></select><span id="api-status" class="badge off" role="status" aria-live="polite">CONNECTING</span></div>
   </header>
 
   <main class="page">
@@ -95,7 +95,7 @@
       <div class="panel" id="history-card"><div id="signal-history" class="history-list"></div></div>
     </section>
 
-    <footer class="foot">Decision support from public pool data. Forecasts and simulations are statistical estimates, not financial advice. <span id="foot-msg" role="status" aria-live="polite"></span></footer>
+    <footer class="foot"><a href="https://www.coingecko.com/en/api" target="_blank" rel="noopener noreferrer">Data provided by CoinGecko</a>. Pool snapshots and OHLCV are sourced from GeckoTerminal; timestamped trades use the CoinGecko Pro Onchain API. Forecasts and simulations are qMeridian estimates, not financial advice. <span id="foot-msg" role="status" aria-live="polite"></span></footer>
   </main>
   <script src="./chart.js"></script>
   <script src="./app.js"></script>

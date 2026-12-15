@@ -18,6 +18,7 @@
     <nav class="tabs" aria-label="Main navigation">
       <a href="./index.html#market">Market</a><a href="./index.html#pool">Workbench</a><a href="./index.html#models">Models</a><a class="on" href="./faq.html" aria-current="page">FAQ</a>
     </nav>
+    <a class="attribution-link" href="https://www.coingecko.com/en/api" target="_blank" rel="noopener noreferrer">Powered by CoinGecko</a>
   </header>
 
   <main class="page faq-page">
@@ -44,7 +45,8 @@
       <h2>Market data and order flow</h2>
       <details open>
         <summary>What data does the dashboard use?</summary>
-        <p>qMeridian combines pool snapshots and OHLCV candles with timestamped buys and sells. The inference service builds the same minute-based features used by model training. Predictions are made for completed minute candles, so the current unfinished candle is not used as a model input.</p>
+        <p>Pool discovery, pool market statistics, and OHLCV candles come from the GeckoTerminal API. Timestamped buys and sells come from the CoinGecko Pro Onchain API. <a href="https://www.coingecko.com/en/api" target="_blank" rel="noopener noreferrer">Data provided by CoinGecko</a>. qMeridian computes its own features, forecasts, consensus signals, and simulations from these inputs; this attribution does not imply CoinGecko endorsement.</p>
+        <p>The inference service uses the same minute-based feature builder as model training. Predictions use completed minute candles, not the unfinished current candle.</p>
       </details>
       <details>
         <summary>What does buy / sell flow mean?</summary>
@@ -187,7 +189,7 @@
       </ul>
       <a class="faq-back" href="./index.html#pool">← Back to the Workbench</a>
     </section>
-    <footer class="foot">qMeridian guide · Metrics and behavior describe the current application implementation.</footer>
+    <footer class="foot"><a href="https://www.coingecko.com/en/api" target="_blank" rel="noopener noreferrer">Data provided by CoinGecko</a>. Pool snapshots and OHLCV are sourced from GeckoTerminal; timestamped trades use the CoinGecko Pro Onchain API. qMeridian is an independent application and is not endorsed by CoinGecko.</footer>
   </main>
 </body>
 </html>
