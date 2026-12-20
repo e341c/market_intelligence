@@ -1,7 +1,7 @@
 import numpy as np
 import pandas as pd
 
-HORIZONS = (1, 3, 5, 10, 15, 30, 60)
+HORIZONS = (5, 10, 15, 30, 60)
 
 CLASSIFICATION_THRESHOLDS = {
     1: 0.002,

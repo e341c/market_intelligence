@@ -358,26 +358,34 @@ def evaluate_split(model, X, y, df, split_name, train_median, target, baseline_f
         preds = {'model': y_hat, 'persist': base, 'const': const}
         metrics = {name: regression_metrics(p, y_true) for name, p in preds.items()}
 
+        # Spearman для постоянного прогноза не определён (std = 0, все ранги равны).
+        # Ставим 0.0: у константы нет ранговой информации о таргете, т.е. связь нулевая
+        for name, p in preds.items():
+            if np.std(p) == 0:
+                metrics[name]['Spearman'] = 0.0
+
         # Hit-флаги для каждого прогнозиста
         hits = {name: (ratio_score(p, y_true) >= THRESHOLD).astype(int) for name, p in preds.items()}
 
-        # Skill score = 1 - LogMAE_model / LogMAE_persist: > 0 модель лучше персистентности, <= 0 не лучше
-        # skill = 1.0 - metrics['model']['LogMAE'] / (metrics['persist']['LogMAE'] + EPS)
-        
         # LogMAE каждого прогнозиста (чем меньше, тем лучше)
         lm = {name: metrics[name]['LogMAE'] for name in preds}
-        # Skill = 1 - LogMAE_model / LogMAE_baseline: > 0 модель лучше бейзлайна, <= 0 не лучше
-        skill_persist = 1.0 - lm['model'] / (lm['persist'] + EPS)
-        skill_const = 1.0 - lm['model'] / (lm['const'] + EPS)
+
+        # Skill каждого прогнозиста относительно каждого бейзлайна:
+        # skill = 1 - LogMAE_who / LogMAE_baseline; > 0 лучше бейзлайна, <= 0 не лучше
+        skill_persist = {name: 1.0 - lm[name] / (lm['persist'] + EPS) for name in preds}
+        skill_const = {name: 1.0 - lm[name] / (lm['const'] + EPS) for name in preds}
+        # Бейзлайн относительно самого себя равен 0 по определению (EPS даёт лишь шум)
+        skill_persist['persist'] = 0.0
+        skill_const['const'] = 0.0
 
         for name in preds:
             # Hit rate на неперекрывающихся строках с доверительным интервалом
             p, ci, n_ind = hit_rate_ci(hits[name], horizon[t])
             row = {'split': split_name, 'target': t, 'who': name, **metrics[name],
-                   'Hit_indep%': p, 'CI95±': ci, 'N_indep': n_ind}
-            # Skill имеет смысл только для модели
-            row['Skill_vs_persist'] = skill_persist if name == 'model' else np.nan
-            row['Skill_vs_const'] = skill_const if name == 'model' else np.nan
+                    'Hit_indep%': p, 'CI95±': ci, 'N_indep': n_ind}
+            # Skill теперь заполнен для всех строк, NaN не остаётся
+            row['Skill_vs_persist'] = skill_persist[name]
+            row['Skill_vs_const'] = skill_const[name]
             rows.append(row)
 
         # Данные для графиков

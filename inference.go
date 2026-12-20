@@ -10,6 +10,7 @@ import (
 	"log"
 	"math"
 	"net/http"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -458,8 +459,38 @@ func (s *server) signalHistory(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"signals": rows})
 }
 
+// queryInt читает целочисленный query-параметр; при пустом/некорректном значении возвращает def.
+func queryInt(q url.Values, key string, def int) int {
+	v, err := strconv.Atoi(q.Get(key))
+	if err != nil {
+		return def
+	}
+	return v
+}
+
+func queryFloat(q url.Values, key string, def float64) float64 {
+	v, err := strconv.ParseFloat(q.Get(key), 64)
+	if err != nil {
+		return def
+	}
+	return v
+}
+
+// consensusHistory — GET /api/signals/consensus.
+// Параметры (все необязательные): pool, side (buy|sell|neutral), result (pending|hit|miss|neutral),
+// minScore (мин. |score|, 0 = без ограничения), horizon (минуты), limit (1..500), offset.
 func (s *server) consensusHistory(w http.ResponseWriter, r *http.Request) {
-	result, err := s.h.signals.consensusHistory(r.URL.Query().Get("pool"), 100)
+	query := r.URL.Query()
+
+	result, err := s.h.signals.consensusHistory(consensusHistoryFilter{
+		Pool:     query.Get("pool"),
+		Side:     query.Get("side"),
+		Result:   query.Get("result"),
+		MinScore: queryFloat(query, "minScore", 0), // 0 => условие ABS(score) >= 0 всегда истинно
+		Limit:    queryInt(query, "limit", 100),    // 100 => значение по умолчанию (в store проверяется диапазон)
+		Offset:   queryInt(query, "offset", 0),
+		Horizon:  queryInt(query, "horizon", 0), // 0 => все горизонты
+	}, 100)
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, "consensus history unavailable")
 		return

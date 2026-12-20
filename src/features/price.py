@@ -2,11 +2,13 @@
 import numpy as np
 import pandas as pd
 
+from src.features.windows import WINDOWS
+
 
 def add_price_features(
     df: pd.DataFrame,
     group_col: str | None = "pool_address",
-    windows: tuple[int, ...] = (1, 5, 15, 30, 60),
+    windows: tuple[int, ...] = WINDOWS,
 ) -> pd.DataFrame:
     df = df.copy()
 
