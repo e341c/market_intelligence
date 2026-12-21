@@ -247,17 +247,33 @@ FLOOR = 1e-8
 # ФУНКЦИИ
 # ============================================================
 
-def predict(model, X, batch_size=BATCH_SIZE):
-    """Считает предсказания модели батчами и возвращает numpy-массив формы (N, число таргетов)."""
-    # Выключаем dropout / batchnorm-обновления
+# Lower bound for forecasts: ratio/log metrics break on values <= 0; targets are ~1e-3, so 1e-6 is far below the real range
+Y_FLOOR = 1e-6
+
+
+def predict(model, X, batch_size=BATCH_SIZE, y_scaler=None):
+    """Computes model forecasts in batches and returns a numpy array of shape (N, n_targets).
+    If y_scaler is given (the scaler fit on y_train), the output is converted back to
+    ORIGINAL volatility units; otherwise the raw model output is returned."""
+    # Switch off dropout / batchnorm updates
     model.eval()
     outputs = []
-    # no_grad: не строим граф градиентов, экономим память и время
+    # no_grad: no gradient graph, saves memory and time
     with torch.no_grad():
         for i in range(0, len(X), batch_size):
             xb = X[i:i + batch_size].to(DEVICE)
             outputs.append(model(xb).detach().cpu())
-    return torch.cat(outputs).numpy()
+    z = torch.cat(outputs)                              # model output, (N, n_targets), scaled y
+
+    if y_scaler is not None:
+        # The scaler is affine: z = a*y + b, so b = transform(0) and a = transform(1) - transform(0)
+        zeros = torch.zeros(1, z.shape[-1])
+        b = y_scaler.transform(zeros)                   # offset: -mean_train / std_train
+        a = y_scaler.transform(zeros + 1.0) - b         # slope: 1 / std_train
+        z = (z - b) / a                                 # inverse: y = (z - b) / a, original units
+        # Clamp so log/ratio metrics stay defined (a linear model can output values <= 0)
+        z = z.clamp(min=Y_FLOOR)
+    return z.numpy()
 
 
 def ratio_score(y_hat, y):
@@ -338,11 +354,11 @@ def regression_metrics(y_hat, y):
     }
 
 
-def evaluate_split(model, X, y, df, split_name, train_median, target, baseline_feature, horizon):
+def evaluate_split(model, X, y, df, split_name, train_median, target, baseline_feature, horizon, y_scaler):
     """Оценка модели на одной выборке (val или test).
     Возвращает: summary - таблицу метрик, details - словарь {таргет: DataFrame для графиков}."""
     # Предсказания и факт: (N, 4) numpy
-    y_hat_all = predict(model, X)
+    y_hat_all = predict(model, X, y_scaler=y_scaler)
     y_all = y.detach().cpu().numpy()
 
     rows = []       # строки итоговой таблицы
@@ -361,8 +377,11 @@ def evaluate_split(model, X, y, df, split_name, train_median, target, baseline_f
         # Spearman для постоянного прогноза не определён (std = 0, все ранги равны).
         # Ставим 0.0: у константы нет ранговой информации о таргете, т.е. связь нулевая
         for name, p in preds.items():
-            if np.std(p) == 0:
+            # Константный прогноз: Spearman не определён, проверяем размах значений вместо точного std == 0
+            if np.ptp(p) < 1e-12:
                 metrics[name]['Spearman'] = 0.0
+            # if np.std(p) == 0:
+            #     metrics[name]['Spearman'] = 0.0
 
         # Hit-флаги для каждого прогнозиста
         hits = {name: (ratio_score(p, y_true) >= THRESHOLD).astype(int) for name, p in preds.items()}
