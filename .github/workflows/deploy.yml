@@ -29,6 +29,7 @@ jobs:
         env:
           ECR_REGISTRY: 123456789012.dkr.ecr.us-east-1.amazonaws.com
           COINGECKO_PRO_API_KEY: validation-only
+          POOL_ADDRESSES: validation-only
           DOMAIN_NAME: qmeridian-validation.example
         run: docker compose -f compose.yaml config --quiet
 
