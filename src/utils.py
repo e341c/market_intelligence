@@ -469,3 +469,60 @@ def plot_details(details, split_name):
 
         plt.tight_layout()
         plt.show()
+
+
+import numpy as np
+import pandas as pd
+
+
+def feature_target_correlation(df, features: list[str], target: str, n_chunks: int = 5) -> pd.DataFrame:
+    """
+    Ranks features by their correlation with one target.
+
+    df       - TRAIN dataframe, rows sorted by time
+    features - names of the feature columns
+    target   - name of the target column
+    n_chunks - number of consecutive time blocks for the stability check
+
+    Returns a table indexed by feature name, strongest |spearman| first.
+    """
+    # Feature matrix, shape (N, num_features)
+    x = pd.DataFrame(df[features].to_numpy(), columns=features, dtype=float)
+    # Target vector, shape (N,)
+    y = pd.Series(df[[target]].to_numpy().ravel(), dtype=float)
+
+    # Pearson (linear relation): r = cov(x, y) / (std(x) * std(y))
+    pearson = x.corrwith(y)
+
+    # Spearman (monotonic relation, robust to outliers): Pearson of the ranks
+    spearman = x.rank().corrwith(y.rank())
+
+    # Spearman of |x|: finds "large move in either direction" relations, typical for volatility
+    abs_spearman = x.abs().rank().corrwith(y.rank())
+
+    # Row indices of n_chunks consecutive time blocks
+    chunks = np.array_split(np.arange(len(x)), n_chunks)
+
+    # Spearman inside every block, shape (num_features, n_chunks)
+    by_chunk = pd.DataFrame(
+        {i: x.iloc[idx].rank().corrwith(y.iloc[idx].rank()) for i, idx in enumerate(chunks)}
+    )
+
+    # Share of blocks whose sign matches the sign on the whole data: count(match) / n_chunks
+    same_sign = np.sign(by_chunk).eq(np.sign(spearman), axis=0).mean(axis=1)
+
+    # Weakest block: min_i |spearman_i|
+    weakest = by_chunk.abs().min(axis=1)
+
+    table = pd.DataFrame(
+        {
+            "pearson": pearson,
+            "spearman": spearman,
+            "abs_spearman": abs_spearman,
+            "same_sign": same_sign,
+            "weakest_chunk": weakest,
+        }
+    )
+
+    # Strongest first; constant features give NaN and go to the bottom
+    return table.sort_values("spearman", key=np.abs, ascending=False, na_position="last")
