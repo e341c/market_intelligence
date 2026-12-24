@@ -42,41 +42,50 @@ type infItem struct {
 	FlowFrom int64     `json:"flow_from"` // с какого момента поток известен полностью
 }
 
-// flowBar - объём покупок и продаж за одну минуту.
+// flowBar - поток ордеров за одну минуту.
 type flowBar struct {
-	T    int64   `json:"t"`
-	Buy  float64 `json:"buy"`
-	Sell float64 `json:"sell"`
+	T            int64   `json:"t"`              // unix-время начала минуты
+	Buy          float64 `json:"buy"`            // сумма покупок, USD
+	Sell         float64 `json:"sell"`           // сумма продаж, USD
+	TradeCount   int     `json:"trade_count"`    // число сделок buy и sell
+	AvgTradeSize float64 `json:"avg_trade_size"` // средний размер сделки, USD
+	MaxTradeSize float64 `json:"max_trade_size"` // самая крупная сделка, USD
 }
 
 // flowBars агрегирует сделки по минутам и возвращает сохранённую границу непрерывного покрытия.
+// Формулы на минуту:
+//
+//	avg_trade_size = (buy + sell) / trade_count
+//	max_trade_size = max(USD каждой сделки)
 func flowBars(trades []Trade, asOf, coverageFrom int64) ([]flowBar, int64) {
-	m := map[int64]*flowBar{}
+	m := map[int64]*flowBar{} // ключ: начало минуты
 	for _, tr := range trades {
-		min := tr.Time / 60 * 60
-		if min > asOf {
+		minute := tr.Time / 60 * 60 // округление вниз до минуты
+		if minute > asOf || (tr.Kind != "buy" && tr.Kind != "sell") {
 			continue
 		}
-		b := m[min]
+		b := m[minute]
 		if b == nil {
-			b = &flowBar{T: min}
-			m[min] = b
+			b = &flowBar{T: minute}
+			m[minute] = b
 		}
-		switch tr.Kind {
-		case "buy":
+		if tr.Kind == "buy" {
 			b.Buy += tr.USD
-		case "sell":
+		} else {
 			b.Sell += tr.USD
 		}
+		b.TradeCount++
+		b.MaxTradeSize = max(b.MaxTradeSize, tr.USD)
 	}
 	out := make([]flowBar, 0, len(m))
 	for _, b := range m {
+		b.AvgTradeSize = (b.Buy + b.Sell) / float64(b.TradeCount) // TradeCount >= 1
 		out = append(out, *b)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].T < out[j].T })
 	if coverageFrom <= 0 {
-		coverageFrom = asOf + 60
-	} // без успешной загрузки нельзя считать поток нулевым
+		coverageFrom = asOf + 60 // без успешной загрузки нельзя считать поток нулевым
+	}
 	return out, coverageFrom
 }
 

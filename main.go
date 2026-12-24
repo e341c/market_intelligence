@@ -206,22 +206,6 @@ func retryDelay(value string, attempt int) time.Duration {
 
 // getFrom — общий GET с ожиданием токена lim и повтором при HTTP 429.
 func (g *gecko) getFrom(ctx context.Context, lim *limiter, base, path, apiKey string, out any) error {
-// get performs GET path (relative to geckoBase) and decodes the JSON into out.
-func (g *gecko) get(ctx context.Context, path string, out any) error {
-	return g.getFrom(ctx, geckoBase, path, "", out)
-}
-
-// getPro performs GET path (relative to coingeckoProBase) with the Pro API key.
-func (g *gecko) getPro(ctx context.Context, path string, out any) error {
-	if g.proAPIKey == "" {
-		return fmt.Errorf("COINGECKO_PRO_API_KEY is required for timestamp-ranged trade history")
-	}
-	return g.getFrom(ctx, coingeckoProBase, path, g.proAPIKey, out)
-}
-
-// getFrom is the shared GET implementation: waits for a rate-limit token, sends the request,
-// retries once on HTTP 429 (after the delay from retryDelay) and decodes the JSON response.
-func (g *gecko) getFrom(ctx context.Context, base, path, apiKey string, out any) error {
 	for attempt := 0; attempt < 2; attempt++ {
 		if err := lim.wait(ctx); err != nil {
 			return err
@@ -728,7 +712,10 @@ func (h *hub) refresh(ctx context.Context) error {
 			tradeFrom = 0
 		}
 		if tradeFrom <= tradeAsOf && pd.TradeUpdatedAt < tradeAsOf {
-			freshTrades, tradeErr := h.g.fetchTradesParallel(ctx, p.Address, tradeFrom, tradeAsOf)
+			// tradeTo — last second of the completed minute: minute start + 59 s.
+			tradeTo := tradeAsOf + 59
+			freshTrades, tradeErr := h.g.fetchTradesParallel(ctx, p.Address, tradeFrom, tradeTo)
+			// freshTrades, tradeErr := h.g.fetchTradesParallel(ctx, p.Address, tradeFrom, tradeAsOf)
 			if tradeErr != nil {
 				log.Printf("trades range %s [%d,%d]: %v", p.Name, tradeFrom, tradeAsOf, tradeErr)
 			} else {
@@ -806,7 +793,9 @@ func (h *hub) runTradeRefresh(ctx context.Context) {
 				if from > asOf {
 					continue
 				}
-				trades, err := h.g.fetchTradesRange(ctx, pool.Pool.Address, from, asOf)
+				// trades, err := h.g.fetchTradesRange(ctx, pool.Pool.Address, from, asOf)
+				// asOf+59 — include all trades of the minute that starts at asOf.
+				trades, err := h.g.fetchTradesRange(ctx, pool.Pool.Address, from, asOf+59)
 				if err != nil {
 					log.Printf("trades range %s [%d,%d]: %v", pool.Pool.Name, from, asOf, err)
 				} else {

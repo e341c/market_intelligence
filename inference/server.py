@@ -54,10 +54,13 @@ class CandleIn(BaseModel):
 
 
 class FlowIn(BaseModel):
-    """Поток ордеров за минуту t: покупки и продажи в USD."""
-    t: int
-    buy: float
-    sell: float
+    """Поток ордеров за минуту t: суммы и размеры сделок в USD."""
+    t: int                                # unix-время начала минуты
+    buy: float                            # сумма покупок
+    sell: float                           # сумма продаж
+    trade_count: int | None = None        # число сделок за минуту
+    avg_trade_size: float | None = None   # (buy + sell) / trade_count
+    max_trade_size: float | None = None   # самая крупная сделка за минуту
 
 
 class Item(BaseModel):
@@ -171,9 +174,16 @@ class LoadedModel:
         return self.activate(y.cpu().numpy())
 
     def activate(self, raw: np.ndarray) -> np.ndarray:
-        """Постобработка выхода: sigmoid(x) = 1 / (1 + e^-x) для логитов, иначе без изменений."""
-        if self.spec.get("activation") == "sigmoid":
+        """Постобработка выхода модели.
+
+        sigmoid:      p = 1 / (1 + e^-x)  - для логитов
+        tanh_to_unit: p = (s + 1) / 2     - для выхода tanh: -1..1 -> 0..1, 0.5 = нейтрально
+        """
+        activation = self.spec.get("activation")
+        if activation == "sigmoid":
             return 1.0 / (1.0 + np.exp(-raw))
+        if activation == "tanh_to_unit":
+            return (raw + 1.0) / 2.0
         return raw
 
     def result(self, pool: str, y: np.ndarray) -> dict:
@@ -242,8 +252,13 @@ def predict(req: PredictRequest):
             continue
         rows, ok_items = [], []
         for item in req.items:
-            row, missing = last_feature_row([c.model_dump() for c in item.candles], item.as_of,
-                                            model.spec["features"], [f.model_dump() for f in item.flow], item.flow_from)
+            row, missing = last_feature_row(
+                [c.model_dump() for c in item.candles],               # минутные свечи
+                item.as_of,                                           # минута прогноза
+                model.spec["features"],                               # порядок признаков как при обучении
+                [f.model_dump(exclude_none=True) for f in item.flow], # без None, чтобы адаптер подставил NaN
+                item.flow_from,                                       # начало известного потока
+            )
             if row is None:
                 # истории или потока ордеров не хватает - сообщаем, а не выдумываем значение
                 shown = ", ".join(missing[:4]) + (f" (+{len(missing) - 4} more)" if len(missing) > 4 else "")
