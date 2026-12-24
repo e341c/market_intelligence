@@ -180,7 +180,7 @@ def main() -> None:
             "train": {"n": len(train), "start_utc": iso_utc(train.timestamp.min()), "end_utc": iso_utc(train.timestamp.max())},
             "validation": {"n": len(validation), "start_utc": iso_utc(validation.timestamp.min()), "end_utc": iso_utc(validation.timestamp.max())},
             "test": {"n": len(test), "start_utc": iso_utc(test.timestamp.min()), "end_utc": iso_utc(test.timestamp.max())},
-            "feature_transform": "none; inference consumes the configured features directly; no fitted scaler is used",
+            "feature_transform": "scaled; fitted scaler is used",
             "feature_target_separation": "verified; no target_* columns are configured as model inputs",
             "regression_baseline": "constant mean of each target computed on the train split only",
             "direction_baseline": "majority non-neutral direction computed on the train split only",
