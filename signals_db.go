@@ -112,14 +112,27 @@ func (s *signalStore) evaluateConsensus(pools []PoolData, now int64) error {
 	return tx.Commit()
 }
 
-func (s *signalStore) consensusHistory(pool string, limit int) (map[string]any, error) {
+type consensusHistoryFilter struct {
+	Pool       string
+	Limit      int
+	Offset     int
+	MinScore   float64
+	Side       string
+	Horizon    int
+	Result     string
+}
+
+func (s *signalStore) consensusHistory(filter consensusHistoryFilter, limit int) (map[string]any, error) {
 	if s == nil || s.db == nil {
-		return map[string]any{"history": []any{}, "metrics": []any{}}, nil
+		return map[string]any{"history": []any{}, "metrics": []any{}, "total": 0, "limit": filter.Limit, "offset": filter.Offset}, nil
 	}
-	if limit < 1 || limit > 500 {
-		limit = 100
+	if filter.Limit < 1 || filter.Limit > 500 {
+		filter.Limit = limit
 	}
-	metricsRows, err := s.db.Query(`SELECT c.horizon_min,COUNT(*),SUM(o.hit),AVG(CASE c.side WHEN 'buy' THEN o.actual_return_bps WHEN 'sell' THEN -o.actual_return_bps ELSE NULL END) FROM combined_signals c JOIN consensus_outcomes o ON o.pool_address=c.pool_address AND o.as_of=c.as_of AND o.horizon_min=c.horizon_min WHERE (?='' OR c.pool_address=?) AND c.side IN ('buy','sell') GROUP BY c.horizon_min ORDER BY c.horizon_min`, pool, pool)
+	if filter.Offset < 0 {
+		filter.Offset = 0
+	}
+	metricsRows, err := s.db.Query(`SELECT c.horizon_min,COUNT(*),SUM(o.hit),AVG(CASE c.side WHEN 'buy' THEN o.actual_return_bps WHEN 'sell' THEN -o.actual_return_bps ELSE NULL END) FROM combined_signals c JOIN consensus_outcomes o ON o.pool_address=c.pool_address AND o.as_of=c.as_of AND o.horizon_min=c.horizon_min WHERE (?='' OR c.pool_address=?) AND c.side IN ('buy','sell') GROUP BY c.horizon_min ORDER BY c.horizon_min`, filter.Pool, filter.Pool)
 	if err != nil {
 		return nil, err
 	}
@@ -142,7 +155,33 @@ func (s *signalStore) consensusHistory(pool string, limit int) (map[string]any, 
 		return nil, err
 	}
 	metricsRows.Close()
-	historyRows, err := s.db.Query(`SELECT c.pool_address,c.pool,c.as_of,c.horizon_min,c.side,c.score,c.expected_return_bps,o.actual_return_bps,o.hit,o.checked_at FROM combined_signals c LEFT JOIN consensus_outcomes o ON o.pool_address=c.pool_address AND o.as_of=c.as_of AND o.horizon_min=c.horizon_min WHERE (?='' OR c.pool_address=?) ORDER BY c.as_of DESC,c.horizon_min LIMIT ?`, pool, pool, limit)
+	where := ` WHERE (?='' OR c.pool_address=?) AND ABS(c.score)>=?`
+	args := []any{filter.Pool, filter.Pool, filter.MinScore}
+	if filter.Side != "" {
+		where += ` AND c.side=?`
+		args = append(args, filter.Side)
+	}
+	if filter.Horizon > 0 {
+		where += ` AND c.horizon_min=?`
+		args = append(args, filter.Horizon)
+	}
+	switch filter.Result {
+	case "pending":
+		where += ` AND o.pool_address IS NULL AND c.side!='neutral'`
+	case "hit":
+		where += ` AND o.pool_address IS NOT NULL AND o.hit=1 AND c.side IN ('buy','sell')`
+	case "miss":
+		where += ` AND o.pool_address IS NOT NULL AND o.hit=0 AND c.side IN ('buy','sell')`
+	case "neutral":
+		where += ` AND c.side='neutral'`
+	}
+	base := ` FROM combined_signals c LEFT JOIN consensus_outcomes o ON o.pool_address=c.pool_address AND o.as_of=c.as_of AND o.horizon_min=c.horizon_min` + where
+	var total int
+	if err := s.db.QueryRow(`SELECT COUNT(*)`+base, args...).Scan(&total); err != nil {
+		return nil, err
+	}
+	queryArgs := append(append([]any{}, args...), filter.Limit, filter.Offset)
+	historyRows, err := s.db.Query(`SELECT c.pool_address,c.pool,c.as_of,c.horizon_min,c.side,c.score,c.expected_return_bps,o.actual_return_bps,o.hit,o.checked_at`+base+` ORDER BY c.as_of DESC,c.horizon_min LIMIT ? OFFSET ?`, queryArgs...)
 	if err != nil {
 		return nil, err
 	}
@@ -172,7 +211,7 @@ func (s *signalStore) consensusHistory(pool string, limit int) (map[string]any, 
 		return nil, err
 	}
 	historyRows.Close()
-	return map[string]any{"history": history, "metrics": metrics}, nil
+	return map[string]any{"history": history, "metrics": metrics, "total": total, "limit": filter.Limit, "offset": filter.Offset}, nil
 }
 
 func (s *signalStore) save(preds []Prediction) error {

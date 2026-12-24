@@ -54,6 +54,11 @@ const (
 	volBucketSec = 300
 	// ohlcvCacheTTL — lifetime of the cache for "live" candle requests.
 	ohlcvCacheTTL = 60 * time.Second
+	// proRequestsPerMinute — отдельный лимит для CoinGecko Pro.
+	// Всплеск = 240/4 = 60, значит за первую минуту максимум 60 + 240 = 300 запросов.
+	proRequestsPerMinute = 240
+	// tradeChunks — на сколько параллельных отрезков делим диапазон сделок.
+	tradeChunks = 4
 )
 
 // ---------------------------------------------------------------------------
@@ -160,13 +165,25 @@ func (l *limiter) wait(ctx context.Context) error {
 // gecko — HTTP client for GeckoTerminal / CoinGecko Pro with a rate limiter.
 type gecko struct {
 	http      *http.Client
-	lim       *limiter
+	lim       *limiter // бесплатный GeckoTerminal
+	proLim    *limiter // CoinGecko Pro
 	proAPIKey string
 }
 
-// retryDelay computes how long to wait after an HTTP 429, based on the Retry-After header
-// (either seconds or an HTTP date). The delay is capped at 2 minutes. Without a usable
-// header it falls back to exponential backoff: 30s * 2^attempt.
+// get — GET-запрос к GeckoTerminal через медленный ограничитель.
+func (g *gecko) get(ctx context.Context, path string, out any) error {
+	return g.getFrom(ctx, g.lim, geckoBase, path, "", out)
+}
+
+// getPro — GET-запрос к CoinGecko Pro через быстрый ограничитель.
+func (g *gecko) getPro(ctx context.Context, path string, out any) error {
+	if g.proAPIKey == "" {
+		return fmt.Errorf("COINGECKO_PRO_API_KEY is required for timestamp-ranged trade history")
+	}
+	return g.getFrom(ctx, g.proLim, coingeckoProBase, path, g.proAPIKey, out)
+}
+
+// get выполняет GET path (относительно geckoBase) и декодирует JSON в out.
 func retryDelay(value string, attempt int) time.Duration {
 	if seconds, err := strconv.Atoi(strings.TrimSpace(value)); err == nil && seconds > 0 {
 		d := time.Duration(seconds) * time.Second
@@ -187,24 +204,10 @@ func retryDelay(value string, attempt int) time.Duration {
 	return time.Duration(30*(1<<attempt)) * time.Second
 }
 
-// get performs GET path (relative to geckoBase) and decodes the JSON into out.
-func (g *gecko) get(ctx context.Context, path string, out any) error {
-	return g.getFrom(ctx, geckoBase, path, "", out)
-}
-
-// getPro performs GET path (relative to coingeckoProBase) with the Pro API key.
-func (g *gecko) getPro(ctx context.Context, path string, out any) error {
-	if g.proAPIKey == "" {
-		return fmt.Errorf("COINGECKO_PRO_API_KEY is required for timestamp-ranged trade history")
-	}
-	return g.getFrom(ctx, coingeckoProBase, path, g.proAPIKey, out)
-}
-
-// getFrom is the shared GET implementation: waits for a rate-limit token, sends the request,
-// retries once on HTTP 429 (after the delay from retryDelay) and decodes the JSON response.
-func (g *gecko) getFrom(ctx context.Context, base, path, apiKey string, out any) error {
+// getFrom — общий GET с ожиданием токена lim и повтором при HTTP 429.
+func (g *gecko) getFrom(ctx context.Context, lim *limiter, base, path, apiKey string, out any) error {
 	for attempt := 0; attempt < 2; attempt++ {
-		if err := g.lim.wait(ctx); err != nil {
+		if err := lim.wait(ctx); err != nil {
 			return err
 		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+path, nil)
@@ -243,7 +246,39 @@ func (g *gecko) getFrom(ctx context.Context, base, path, apiKey string, out any)
 	return fmt.Errorf("gecko %s: request retries exhausted", path)
 }
 
-// num converts a JSON value (number or numeric string) to float64.
+// fetchTradesParallel делит [from,to] на tradeChunks отрезков и грузит их одновременно.
+// Внутри отрезка пагинация по cursor остаётся последовательной.
+// Если хотя бы один отрезок не загрузился, возвращает ошибку, чтобы в покрытии не было дыр.
+func (g *gecko) fetchTradesParallel(ctx context.Context, addr string, from, to int64) ([]Trade, error) {
+	span := to - from + 1 // длина диапазона в секундах, границы включены
+	if span <= 600 {      // короткое обновление: делить незачем
+		return g.fetchTradesRange(ctx, addr, from, to)
+	}
+	step := (span + tradeChunks - 1) / tradeChunks // длина отрезка: ceil(span / tradeChunks)
+	var parts [tradeChunks][]Trade                 // результаты по порядку отрезков
+	var errs [tradeChunks]error                    // ошибки по отрезкам
+	var wg sync.WaitGroup
+	for i := 0; i < tradeChunks; i++ {
+		a := from + int64(i)*step // начало отрезка
+		b := min(a+step-1, to)    // конец отрезка, отрезки не пересекаются
+		wg.Add(1)
+		go func(i int, a, b int64) {
+			defer wg.Done()
+			parts[i], errs[i] = g.fetchTradesRange(ctx, addr, a, b)
+		}(i, a, b)
+	}
+	wg.Wait()
+	var out []Trade
+	for i := range parts {
+		if errs[i] != nil {
+			return nil, errs[i]
+		}
+		out = append(out, parts[i]...)
+	}
+	return out, nil
+}
+
+// num приводит значение из JSON (число или строка с числом) к float64.
 func num(v any) float64 {
 	switch t := v.(type) {
 	case float64:
@@ -677,7 +712,10 @@ func (h *hub) refresh(ctx context.Context) error {
 			tradeFrom = 0
 		}
 		if tradeFrom <= tradeAsOf && pd.TradeUpdatedAt < tradeAsOf {
-			freshTrades, tradeErr := h.g.fetchTradesRange(ctx, p.Address, tradeFrom, tradeAsOf)
+			// tradeTo — last second of the completed minute: minute start + 59 s.
+			tradeTo := tradeAsOf + 59
+			freshTrades, tradeErr := h.g.fetchTradesParallel(ctx, p.Address, tradeFrom, tradeTo)
+			// freshTrades, tradeErr := h.g.fetchTradesParallel(ctx, p.Address, tradeFrom, tradeAsOf)
 			if tradeErr != nil {
 				log.Printf("trades range %s [%d,%d]: %v", p.Name, tradeFrom, tradeAsOf, tradeErr)
 			} else {
@@ -755,7 +793,9 @@ func (h *hub) runTradeRefresh(ctx context.Context) {
 				if from > asOf {
 					continue
 				}
-				trades, err := h.g.fetchTradesRange(ctx, pool.Pool.Address, from, asOf)
+				// trades, err := h.g.fetchTradesRange(ctx, pool.Pool.Address, from, asOf)
+				// asOf+59 — include all trades of the minute that starts at asOf.
+				trades, err := h.g.fetchTradesRange(ctx, pool.Pool.Address, from, asOf+59)
 				if err != nil {
 					log.Printf("trades range %s [%d,%d]: %v", pool.Pool.Name, from, asOf, err)
 				} else {
@@ -1421,7 +1461,7 @@ func main() {
 		log.Printf("COINGECKO_PRO_API_KEY is missing: time-ranged trades are disabled; set env or .env")
 	}
 	h := &hub{
-		g:     &gecko{http: &http.Client{Timeout: 15 * time.Second}, lim: newLimiter(requestsPerMinute), proAPIKey: proAPIKey},
+		g:     &gecko{http: &http.Client{Timeout: 15 * time.Second}, lim: newLimiter(requestsPerMinute), proLim: newLimiter(proRequestsPerMinute), proAPIKey: proAPIKey},
 		addrs: addrs,
 		n:     len(addrs),
 		cache: map[string]cacheEntry{},
