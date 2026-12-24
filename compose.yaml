@@ -23,6 +23,7 @@ services:
       WEB_DIR: /app/web
       INFERENCE_URL: http://inference:8001
       COINGECKO_PRO_API_KEY: ${COINGECKO_PRO_API_KEY:?set COINGECKO_PRO_API_KEY in the EC2 environment file}
+      POOL_ADDRESSES: ${POOL_ADDRESSES:?POOL_ADDRESSES is not set}
       TRACKED_POOLS: ${TRACKED_POOLS:-1}
       SIGNALS_DB: /app/data/signals.db
     expose:

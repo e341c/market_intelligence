@@ -1,6 +1,7 @@
-// qMeridian backend: JSON API для аналитики Solana (пулы, поток сделок,
-// волатильность, сигналы модели, симулятор исполнения, кошельки).
-// Источник данных: GeckoTerminal для пулов/OHLCV и CoinGecko Pro для trades по диапазону времени.
+// qMeridian backend: JSON API for Solana analytics (pools, trade flow,
+// volatility, model signals, execution simulator, wallets).
+// Data sources: GeckoTerminal for pools/OHLCV and CoinGecko Pro for trades over a time range.
+// Tracked pools are selected explicitly by address (POOL_ADDRESSES), not by volume ranking.
 package main
 
 import (
@@ -20,38 +21,38 @@ import (
 )
 
 // ---------------------------------------------------------------------------
-// Константы
-// --------------------------------a-------------------------------------------
+// Constants
+// ---------------------------------------------------------------------------
 
 const (
-	// geckoBase — базовый URL GeckoTerminal для сети Solana.
+	// geckoBase — GeckoTerminal base URL for the Solana network.
 	geckoBase = "https://api.geckoterminal.com/api/v2/networks/solana"
-	// coingeckoProBase — Pro API, нужен для cursor-пагинации сделок по диапазону времени.
+	// coingeckoProBase — Pro API, required for cursor pagination of trades over a time range.
 	coingeckoProBase = "https://pro-api.coingecko.com/api/v3"
-	// wsolMint — mint-адрес wrapped SOL, по нему берём цену SOL в USD.
+	// wsolMint — mint address of wrapped SOL, used to get the SOL price in USD.
 	wsolMint = "So11111111111111111111111111111111111111112"
-	// defaultTrackedPools — сколько топ-пулов (по объёму 24ч) отслеживаем.
-	defaultTrackedPools = 1
-	// refreshInterval — пауза между циклами обновления снимка данных.
+	// maxTrackedPools — GeckoTerminal's /pools/multi endpoint accepts at most 30 addresses per call.
+	maxTrackedPools = 30
+	// refreshInterval — pause between data snapshot refresh cycles.
 	refreshInterval = 90 * time.Second
-	// requestsPerMinute — ниже текущего публичного лимита GeckoTerminal (~10/мин), оставляем запас для браузерных запросов.
+	// requestsPerMinute — below the current public GeckoTerminal limit (~10/min), leaving headroom for browser requests.
 	requestsPerMinute = 8
-	// tradeWarmup — начальный интервал сделок, необходимый для flow-признаков с окном 60 минут.
+	// tradeWarmup — initial trade interval needed for flow features with a 60-minute window.
 	tradeWarmup = time.Hour
-	// defaultFeeBps — комиссия пула в базисных пунктах (25 bps = 0.25%) для симулятора.
+	// defaultFeeBps — pool fee in basis points (25 bps = 0.25%) used by the simulator.
 	defaultFeeBps = 25.0
-	// momentumBars — на сколько часовых баров назад считаем импульс цены.
+	// momentumBars — how many hourly bars back the price momentum is computed over.
 	momentumBars = 6
-	// volWindowBars — окно (в часовых барах) для оценки σ часовой доходности.
+	// volWindowBars — window (in hourly bars) used to estimate σ of hourly returns.
 	volWindowBars = 24
-	// momentumShrink — коэффициент «усадки» z-score, чтобы вероятность не была чрезмерно уверенной.
+	// momentumShrink — z-score "shrinkage" factor so the probability is not overconfident.
 	momentumShrink = 0.5
-	// neutralEdge — зона нейтральности: |P(up) - 0.5| < neutralEdge => сигнал neutral.
+	// neutralEdge — neutral zone: |P(up) - 0.5| < neutralEdge => signal is neutral.
 	neutralEdge = 0.05
-	// volBuckets / volBucketSec — 12 столбиков по 5 минут = последний час для графика волатильности.
+	// volBuckets / volBucketSec — 12 bars of 5 minutes = the last hour for the volatility chart.
 	volBuckets   = 12
 	volBucketSec = 300
-	// ohlcvCacheTTL — время жизни кэша «живых» запросов свечей.
+	// ohlcvCacheTTL — lifetime of the cache for "live" candle requests.
 	ohlcvCacheTTL = 60 * time.Second
 	// proRequestsPerMinute — отдельный лимит для CoinGecko Pro.
 	// Всплеск = 240/4 = 60, значит за первую минуту максимум 60 + 240 = 300 запросов.
@@ -61,10 +62,10 @@ const (
 )
 
 // ---------------------------------------------------------------------------
-// Доменные типы
+// Domain types
 // ---------------------------------------------------------------------------
 
-// Candle — одна OHLCV-свеча (цены и объём в USD), T — unix-время начала свечи.
+// Candle — a single OHLCV candle (prices and volume in USD); T is the unix time of the candle start.
 type Candle struct {
 	T int64   `json:"t"`
 	O float64 `json:"o"`
@@ -74,57 +75,57 @@ type Candle struct {
 	V float64 `json:"v"`
 }
 
-// Pool — метаданные пула ликвидности.
+// Pool — liquidity pool metadata.
 type Pool struct {
 	Address        string  `json:"address"`
 	Name           string  `json:"name"`
 	Dex            string  `json:"dex"`
-	PriceUSD       float64 `json:"price_usd"`        // цена базового токена
-	ReserveUSD     float64 `json:"reserve_usd"`      // суммарная ликвидность пула в USD
-	Volume1h       float64 `json:"volume_1h_usd"`    // объём за 1ч
-	Volume24h      float64 `json:"volume_24h_usd"`   // объём за 24ч
-	Buys24h        int     `json:"buys_24h"`         // число покупок за 24ч
-	Sells24h       int     `json:"sells_24h"`        // число продаж за 24ч
-	PriceChange24h float64 `json:"price_change_24h"` // изменение цены за 24ч, %
+	PriceUSD       float64 `json:"price_usd"`        // base token price
+	ReserveUSD     float64 `json:"reserve_usd"`      // total pool liquidity in USD
+	Volume1h       float64 `json:"volume_1h_usd"`    // 1h volume
+	Volume24h      float64 `json:"volume_24h_usd"`   // 24h volume
+	Buys24h        int     `json:"buys_24h"`         // number of buys in 24h
+	Sells24h       int     `json:"sells_24h"`        // number of sells in 24h
+	PriceChange24h float64 `json:"price_change_24h"` // 24h price change, %
 }
 
-// Trade — одна сделка в пуле.
+// Trade — a single trade in a pool.
 type Trade struct {
 	Time   int64   `json:"time"`
-	Kind   string  `json:"kind"` // "buy" или "sell" (относительно базового токена)
+	Kind   string  `json:"kind"` // "buy" or "sell" (relative to the base token)
 	USD    float64 `json:"usd"`
 	Wallet string  `json:"wallet"`
 	Hash   string  `json:"hash"`
 }
 
-// PoolData — всё, что мы держим в памяти по одному пулу.
+// PoolData — everything we keep in memory for one pool.
 type PoolData struct {
 	Pool              Pool
-	Hourly            []Candle // часовые свечи (для сигналов и точности модели)
-	Minute            []Candle // минутные свечи (для реализованной волатильности за час)
-	Trades            []Trade  // накопленные последние сделки (для потока и кошельков)
-	TradeCoverageFrom int64    // первая минута, с которой поток непрерывно известен
-	TradeUpdatedAt    int64    // время последнего успешного обновления сделок
+	Hourly            []Candle // hourly candles (for signals and model accuracy)
+	Minute            []Candle // minute candles (for realized volatility over the last hour)
+	Trades            []Trade  // accumulated recent trades (for flow and wallets)
+	TradeCoverageFrom int64    // first minute from which the trade stream is known to be continuous
+	TradeUpdatedAt    int64    // time of the last successful trades update
 }
 
-// Snapshot — согласованный снимок рынка, который читают HTTP-обработчики.
+// Snapshot — a consistent market snapshot read by the HTTP handlers.
 type Snapshot struct {
 	UpdatedAt      time.Time
 	SolPriceUSD    float64
 	Pools          []PoolData
-	Predictions    []Prediction      // прогнозы ML-моделей (пусто, если сервис инференса не подключён)
-	InferenceError string            // ошибка последнего вызова сервиса инференса
-	ModelErrors    map[string]string // причины пропуска прогноза: "модель|пул" -> текст
+	Predictions    []Prediction      // ML model predictions (empty if the inference service is not connected)
+	InferenceError string            // error from the last inference service call
+	ModelErrors    map[string]string // reasons a prediction was skipped: "model|pool" -> text
 }
 
 // ---------------------------------------------------------------------------
-// Ограничитель частоты запросов (token bucket)
+// Request rate limiter (token bucket)
 // ---------------------------------------------------------------------------
 
-// limiter выдаёт «токены»: один токен = один разрешённый запрос к внешнему API.
+// limiter hands out "tokens": one token = one permitted request to an external API.
 type limiter struct{ tokens chan struct{} }
 
-// newLimiter ограничивает среднюю частоту до rpm и допускает максимум rpm/4 запросов стартового всплеска.
+// newLimiter limits the average rate to rpm and allows an initial burst of at most rpm/4 requests.
 func newLimiter(rpm int) *limiter {
 	burst := rpm / 4
 	if burst < 1 {
@@ -135,18 +136,19 @@ func newLimiter(rpm int) *limiter {
 		l.tokens <- struct{}{}
 	}
 	go func() {
+		// one token every 60s/rpm => rpm tokens per minute on average
 		t := time.NewTicker(time.Minute / time.Duration(rpm))
 		for range t.C {
 			select {
 			case l.tokens <- struct{}{}:
-			default: // бакет полон — токен выбрасываем
+			default: // bucket is full — drop the token
 			}
 		}
 	}()
 	return l
 }
 
-// wait блокируется, пока не появится токен или не отменится контекст.
+// wait blocks until a token is available or the context is cancelled.
 func (l *limiter) wait(ctx context.Context) error {
 	select {
 	case <-l.tokens:
@@ -157,10 +159,10 @@ func (l *limiter) wait(ctx context.Context) error {
 }
 
 // ---------------------------------------------------------------------------
-// Клиент GeckoTerminal
+// GeckoTerminal client
 // ---------------------------------------------------------------------------
 
-// gecko — HTTP-клиент к GeckoTerminal с ограничителем частоты.
+// gecko — HTTP client for GeckoTerminal / CoinGecko Pro with a rate limiter.
 type gecko struct {
 	http      *http.Client
 	lim       *limiter // бесплатный GeckoTerminal
@@ -204,6 +206,22 @@ func retryDelay(value string, attempt int) time.Duration {
 
 // getFrom — общий GET с ожиданием токена lim и повтором при HTTP 429.
 func (g *gecko) getFrom(ctx context.Context, lim *limiter, base, path, apiKey string, out any) error {
+// get performs GET path (relative to geckoBase) and decodes the JSON into out.
+func (g *gecko) get(ctx context.Context, path string, out any) error {
+	return g.getFrom(ctx, geckoBase, path, "", out)
+}
+
+// getPro performs GET path (relative to coingeckoProBase) with the Pro API key.
+func (g *gecko) getPro(ctx context.Context, path string, out any) error {
+	if g.proAPIKey == "" {
+		return fmt.Errorf("COINGECKO_PRO_API_KEY is required for timestamp-ranged trade history")
+	}
+	return g.getFrom(ctx, coingeckoProBase, path, g.proAPIKey, out)
+}
+
+// getFrom is the shared GET implementation: waits for a rate-limit token, sends the request,
+// retries once on HTTP 429 (after the delay from retryDelay) and decodes the JSON response.
+func (g *gecko) getFrom(ctx context.Context, base, path, apiKey string, out any) error {
 	for attempt := 0; attempt < 2; attempt++ {
 		if err := lim.wait(ctx); err != nil {
 			return err
@@ -288,7 +306,7 @@ func num(v any) float64 {
 	return 0
 }
 
-// gPoolsResp — форма ответа /pools (нужные нам поля).
+// gPoolsResp — shape of the /pools/multi response (only the fields we need).
 type gPoolsResp struct {
 	Data []struct {
 		Attributes struct {
@@ -310,22 +328,20 @@ type gPoolsResp struct {
 	} `json:"data"`
 }
 
-// fetchPools возвращает до n пулов с наибольшим суточным объёмом.
-func (g *gecko) fetchPools(ctx context.Context, n int) ([]Pool, error) {
+// fetchPools loads metadata for the configured pool addresses in a single request
+// (/pools/multi/{addr1,addr2,...}). The result keeps the order of addrs, so the
+// pool list stays stable between refreshes. Addresses the API did not return are
+// logged and skipped; if none are returned at all, an error is reported.
+func (g *gecko) fetchPools(ctx context.Context, addrs []string) ([]Pool, error) {
 	var resp gPoolsResp
-	if err := g.get(ctx, "/pools?page=1&sort=h24_volume_usd_desc", &resp); err != nil {
+	path := "/pools/multi/" + url.PathEscape(strings.Join(addrs, ","))
+	if err := g.get(ctx, path, &resp); err != nil {
 		return nil, err
 	}
-	if len(resp.Data) == 0 {
-		// Запасной вариант нужен только если API успешно вернул пустой список.
-		if err := g.get(ctx, "/pools?page=1", &resp); err != nil {
-			return nil, err
-		}
-	}
-	var out []Pool
+	byAddr := make(map[string]Pool, len(resp.Data))
 	for _, d := range resp.Data {
 		a := d.Attributes
-		out = append(out, Pool{
+		byAddr[a.Address] = Pool{
 			Address:        a.Address,
 			Name:           a.Name,
 			Dex:            d.Relationships.Dex.Data.ID,
@@ -336,17 +352,24 @@ func (g *gecko) fetchPools(ctx context.Context, n int) ([]Pool, error) {
 			Buys24h:        int(num(a.Tx["h24"]["buys"])),
 			Sells24h:       int(num(a.Tx["h24"]["sells"])),
 			PriceChange24h: num(a.Change["h24"]),
-		})
+		}
 	}
-	// сортируем по объёму сами — не полагаемся на порядок ответа
-	sort.Slice(out, func(i, j int) bool { return out[i].Volume24h > out[j].Volume24h })
-	if len(out) > n {
-		out = out[:n]
+	// restore the configured order (the API does not guarantee it)
+	out := make([]Pool, 0, len(addrs))
+	for _, addr := range addrs {
+		if p, ok := byAddr[addr]; ok {
+			out = append(out, p)
+		} else {
+			log.Printf("pool %s was not returned by GeckoTerminal", addr)
+		}
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("none of the %d configured pools were found", len(addrs))
 	}
 	return out, nil
 }
 
-// gOhlcvResp — форма ответа /pools/{addr}/ohlcv/{tf}.
+// gOhlcvResp — shape of the /pools/{addr}/ohlcv/{tf} response.
 type gOhlcvResp struct {
 	Data struct {
 		Attributes struct {
@@ -355,8 +378,8 @@ type gOhlcvResp struct {
 	} `json:"data"`
 }
 
-// fetchOHLCV загружает свечи пула и возвращает их по возрастанию времени
-// (API отдаёт от новых к старым).
+// fetchOHLCV loads pool candles and returns them in ascending time order
+// (the API returns them newest first).
 func (g *gecko) fetchOHLCV(ctx context.Context, addr, tf string, agg, limit int) ([]Candle, error) {
 	var resp gOhlcvResp
 	path := fmt.Sprintf("/pools/%s/ohlcv/%s?aggregate=%d&limit=%d&currency=usd", addr, tf, agg, limit)
@@ -374,7 +397,7 @@ func (g *gecko) fetchOHLCV(ctx context.Context, addr, tf string, agg, limit int)
 	return out, nil
 }
 
-// gTradesResp — форма ответа CoinGecko Onchain trades/range.
+// gTradesResp — shape of the CoinGecko Onchain trades/range response.
 type gTradesResp struct {
 	Data []struct {
 		Attributes struct {
@@ -398,7 +421,7 @@ func (g *gecko) fetchTradesRange(ctx context.Context, addr string, from, to int6
 	}
 	var out []Trade
 	cursor := ""
-	seenCursors := map[string]bool{}
+	seenCursors := map[string]bool{} // protects against an infinite loop if the API repeats a cursor
 	for {
 		query := url.Values{}
 		query.Set("from", strconv.FormatInt(from, 10))
@@ -437,7 +460,7 @@ func (g *gecko) fetchTradesRange(ctx context.Context, addr string, from, to int6
 	return out, nil
 }
 
-// fetchSolPrice возвращает цену SOL в USD.
+// fetchSolPrice returns the SOL price in USD.
 func (g *gecko) fetchSolPrice(ctx context.Context) (float64, error) {
 	var resp struct {
 		Data struct {
@@ -453,10 +476,10 @@ func (g *gecko) fetchSolPrice(ctx context.Context) (float64, error) {
 }
 
 // ---------------------------------------------------------------------------
-// Аналитика: доходности, волатильность, сигнал модели, бэктест
+// Analytics: returns, volatility, model signal, backtest
 // ---------------------------------------------------------------------------
 
-// closes извлекает цены закрытия из свечей.
+// closes extracts closing prices from candles.
 func closes(c []Candle) []float64 {
 	out := make([]float64, len(c))
 	for i := range c {
@@ -465,7 +488,7 @@ func closes(c []Candle) []float64 {
 	return out
 }
 
-// logReturns считает лог-доходности: r_i = ln(P_i / P_{i-1}).
+// logReturns computes log returns: r_i = ln(P_i / P_{i-1}).
 func logReturns(px []float64) []float64 {
 	var r []float64
 	for i := 1; i < len(px); i++ {
@@ -478,7 +501,7 @@ func logReturns(px []float64) []float64 {
 	return r
 }
 
-// stdDev — выборочное стандартное отклонение: sqrt( Σ(x-mean)² / (n-1) ).
+// stdDev — sample standard deviation: sqrt( Σ(x-mean)² / (n-1) ).
 func stdDev(x []float64) float64 {
 	n := len(x)
 	if n < 2 {
@@ -496,7 +519,7 @@ func stdDev(x []float64) float64 {
 	return math.Sqrt(ss / float64(n-1))
 }
 
-// median — медиана набора чисел (для чётного n — среднее двух центральных).
+// median — median of a set of numbers (for even n, the mean of the two middle values).
 func median(x []float64) float64 {
 	if len(x) == 0 {
 		return 0
@@ -510,20 +533,20 @@ func median(x []float64) float64 {
 	return (c[m-1] + c[m]) / 2
 }
 
-// normCDF — функция распределения N(0,1): Φ(z) = 0.5 * (1 + erf(z / √2)).
+// normCDF — N(0,1) cumulative distribution function: Φ(z) = 0.5 * (1 + erf(z / √2)).
 func normCDF(z float64) float64 { return 0.5 * (1 + math.Erf(z/math.Sqrt2)) }
 
-// Signal — результат работы модели для одного момента времени.
+// Signal — model output for a single point in time.
 type Signal struct {
-	ProbUp     float64 // оценка вероятности роста цены на следующем баре
+	ProbUp     float64 // estimated probability that the price rises on the next bar
 	Bias       string  // bullish / bearish / neutral
-	Confidence float64 // max(P(up), 1-P(up)), диапазон 0.5..1
+	Confidence float64 // max(P(up), 1-P(up)), range 0.5..1
 }
 
-// signalAt строит сигнал по ценам px[0..i], не заглядывая в будущее.
-//   - σ      = stdDev(лог-доходности за последние volWindowBars баров)
-//   - r_k    = ln(P_i / P_{i-k}), k = momentumBars (импульс)
-//   - z      = r_k / (σ * √k)   (импульс в единицах ожидаемого разброса за k баров)
+// signalAt builds a signal from prices px[0..i] without looking into the future.
+//   - σ      = stdDev(log returns over the last volWindowBars bars)
+//   - r_k    = ln(P_i / P_{i-k}), k = momentumBars (momentum)
+//   - z      = r_k / (σ * √k)   (momentum in units of expected dispersion over k bars)
 //   - P(up)  = Φ(momentumShrink * z)
 func signalAt(px []float64, i int) (Signal, bool) {
 	if i < volWindowBars || i >= len(px) {
@@ -548,9 +571,9 @@ func signalAt(px []float64, i int) (Signal, bool) {
 	return s, true
 }
 
-// backtest — walk-forward проверка: на каждом баре i строим сигнал только по
-// данным до i и сравниваем направление с реальным движением P_{i+1} vs P_i.
-// Нейтральные сигналы не считаются. Точность = hits / total.
+// backtest — walk-forward check: at each bar i a signal is built only from
+// data up to i and its direction is compared with the actual move P_{i+1} vs P_i.
+// Neutral signals are not counted. Accuracy = hits / total.
 func backtest(px []float64) (hits, total int) {
 	for i := volWindowBars; i < len(px)-1; i++ {
 		s, ok := signalAt(px, i)
@@ -566,13 +589,13 @@ func backtest(px []float64) (hits, total int) {
 	return
 }
 
-// volStats считает реализованную волатильность за последний час по минутным свечам.
-//   - общая RV = sqrt( Σ r² ) по лог-доходностям r за час
-//   - по каждому 5-минутному окну: RV_b = sqrt( Σ r² в окне )
+// volStats computes realized volatility over the last hour from minute candles.
+//   - total RV = sqrt( Σ r² ) over the hour's log returns r
+//   - per 5-minute window: RV_b = sqrt( Σ r² in the window )
 //
-// Результат в долях (0.01 = 1%). ok=false, если данных слишком мало.
+// Results are fractions (0.01 = 1%). ok=false if there is too little data.
 func volStats(c []Candle, now int64) (total float64, buckets [volBuckets]float64, ok bool) {
-	cutoff := now - volBuckets*volBucketSec // начало часового окна
+	cutoff := now - volBuckets*volBucketSec // start of the one-hour window
 	var sumSq [volBuckets]float64
 	var all float64
 	n := 0
@@ -598,7 +621,7 @@ func volStats(c []Candle, now int64) (total float64, buckets [volBuckets]float64
 	return math.Sqrt(all), buckets, true
 }
 
-// volLevel переводит часовую RV (в %) в уровень 1..5 для индикатора LOW..HIGH.
+// volLevel maps hourly RV (in %) to a level 1..5 for the LOW..HIGH indicator.
 func volLevel(pct float64) int {
 	switch {
 	case pct < 0.2:
@@ -614,36 +637,37 @@ func volLevel(pct float64) int {
 }
 
 // ---------------------------------------------------------------------------
-// Хаб: фоновое обновление снимка + кэш «живых» запросов
+// Hub: background snapshot refresh + cache for "live" requests
 // ---------------------------------------------------------------------------
 
-// hub хранит последний снимок и обновляет его в фоне.
+// hub holds the latest snapshot and refreshes it in the background.
 type hub struct {
 	g       *gecko
-	n       int // сколько пулов отслеживаем
+	addrs   []string // addresses of the pools we track (order is preserved)
+	n       int      // number of tracked pools (len(addrs))
 	mu      sync.RWMutex
 	snap    *Snapshot
 	cmu     sync.Mutex
 	cache   map[string]cacheEntry
-	inf     *inferenceClient // nil, если INFERENCE_URL не задан
-	trk     *tracker         // учёт живой точности прогнозов
-	signals *signalStore     // постоянная история выходов моделей и общего сигнала
+	inf     *inferenceClient // nil if INFERENCE_URL is not set
+	trk     *tracker         // live accuracy tracking of predictions
+	signals *signalStore     // persistent history of model outputs and the overall signal
 }
 
-// cacheEntry — запись кэша свечей.
+// cacheEntry — a candle cache entry.
 type cacheEntry struct {
 	at time.Time
 	v  []Candle
 }
 
-// snapshot возвращает текущий снимок (nil, пока не завершился первый цикл).
+// snapshot returns the current snapshot (nil until the first cycle completes).
 func (h *hub) snapshot() *Snapshot {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	return h.snap
 }
 
-// run крутит цикл обновления до отмены контекста.
+// run drives the refresh loop until the context is cancelled.
 func (h *hub) run(ctx context.Context) {
 	go h.runTradeRefresh(ctx)
 	for {
@@ -658,10 +682,10 @@ func (h *hub) run(ctx context.Context) {
 	}
 }
 
-// refresh собирает новый снимок. Если по пулу запрос не удался,
-// берём предыдущие данные этого пула (если они были).
+// refresh builds a new snapshot. If a request for a pool fails,
+// the previous data for that pool is reused (if there was any).
 func (h *hub) refresh(ctx context.Context) error {
-	pools, err := h.g.fetchPools(ctx, h.n)
+	pools, err := h.g.fetchPools(ctx, h.addrs)
 	if err != nil {
 		return err
 	}
@@ -735,13 +759,15 @@ func (h *hub) refresh(ctx context.Context) error {
 	h.mu.Lock()
 	h.snap = &Snapshot{UpdatedAt: now, SolPriceUSD: sol, Pools: data, Predictions: preds, InferenceError: ierr, ModelErrors: skipped}
 	h.mu.Unlock()
-	log.Printf("snapshot обновлён: %d пулов, SOL=$%.2f", len(data), sol)
+	log.Printf("snapshot updated: %d pools, SOL=$%.2f", len(data), sol)
 	return nil
 }
 
+// tradeRefreshInterval — how often the independent trade poller runs.
 const tradeRefreshInterval = 20 * time.Second
 
 // mergeTradeHistory deduplicates overlapping range queries and retains 24h for dashboard use.
+// Trades older than cutoff (unix seconds) are dropped; the result is sorted by time.
 func mergeTradeHistory(old, fresh []Trade, cutoff int64) []Trade {
 	seen := make(map[string]Trade, len(old)+len(fresh))
 	for _, tr := range append(append([]Trade(nil), old...), fresh...) {
@@ -787,6 +813,7 @@ func (h *hub) runTradeRefresh(ctx context.Context) {
 					now := time.Now().Unix()
 					h.mu.Lock()
 					if current := h.snap; current != nil {
+						// copy-on-write: readers keep using the old snapshot untouched
 						next := *current
 						next.Pools = append([]PoolData(nil), current.Pools...)
 						for i := range next.Pools {
@@ -817,34 +844,34 @@ func (h *hub) runTradeRefresh(ctx context.Context) {
 }
 
 // ---------------------------------------------------------------------------
-// HTTP-обработчики
+// HTTP handlers
 // ---------------------------------------------------------------------------
 
-// server объединяет хаб и обработчики.
+// server groups the hub and the handlers.
 type server struct{ h *hub }
 
-// writeJSON отправляет значение как JSON с кодом code.
+// writeJSON sends v as JSON with status code code.
 func writeJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-// httpError отправляет ошибку в формате {"error": "..."}.
+// httpError sends an error in the form {"error": "..."}.
 func httpError(w http.ResponseWriter, code int, msg string) {
 	writeJSON(w, code, map[string]string{"error": msg})
 }
 
-// snap возвращает снимок или отвечает 503, если данные ещё не загружены.
+// snap returns the snapshot, or replies 503 if data has not been loaded yet.
 func (s *server) snap(w http.ResponseWriter) *Snapshot {
 	sn := s.h.snapshot()
 	if sn == nil {
-		httpError(w, http.StatusServiceUnavailable, "warming_up: данные ещё загружаются, повторите через несколько секунд")
+		httpError(w, http.StatusServiceUnavailable, "warming_up: data is still loading, retry in a few seconds")
 	}
 	return sn
 }
 
-// health — проверка живости; фронтенд использует её для статуса «API CONNECTED».
+// health — liveness check; the frontend uses it for the "API CONNECTED" status.
 func (s *server) health(w http.ResponseWriter, r *http.Request) {
 	sn := s.h.snapshot()
 	resp := map[string]any{"status": "ok", "source": "geckoterminal", "ready": sn != nil}
@@ -854,7 +881,7 @@ func (s *server) health(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
-// overview — четыре карточки сверху: объём, активные пулы, медианная волатильность, точность модели.
+// overview — the four top cards: volume, active pools, median volatility, model accuracy.
 func (s *server) overview(w http.ResponseWriter, r *http.Request) {
 	sn := s.snap(w)
 	if sn == nil {
@@ -865,12 +892,12 @@ func (s *server) overview(w http.ResponseWriter, r *http.Request) {
 	var vols []float64
 	hits, total := 0, 0
 	for _, pd := range sn.Pools {
-		totalVol += pd.Pool.Volume24h // сумма суточных объёмов отслеживаемых пулов
+		totalVol += pd.Pool.Volume24h // sum of 24h volumes of the tracked pools
 		if pd.Pool.Buys24h+pd.Pool.Sells24h > 0 {
-			active++ // пул активен, если были сделки за 24ч
+			active++ // a pool is active if it had trades in the last 24h
 		}
 		if rv, _, ok := volStats(pd.Minute, sn.UpdatedAt.Unix()); ok {
-			vols = append(vols, rv*100) // доля -> проценты
+			vols = append(vols, rv*100) // fraction -> percent
 		}
 		h, t := backtest(closes(pd.Hourly))
 		hits += h
@@ -878,11 +905,11 @@ func (s *server) overview(w http.ResponseWriter, r *http.Request) {
 	}
 	var acc *float64
 	if total > 0 {
-		a := float64(hits) / float64(total) // точность = верные направления / все ненейтральные сигналы
+		a := float64(hits) / float64(total) // accuracy = correct directions / all non-neutral signals
 		acc = &a
 	}
 	accSource := "baseline_backtest"
-	if s.h.trk != nil { // ML подключены: только живая точность прогнозов, пока нет проверенных - null
+	if s.h.trk != nil { // ML is connected: only live prediction accuracy; null until some are verified
 		accSource = "live_predictions"
 		acc, total = nil, 0
 		if a, n := s.h.trk.overall(); n > 0 {
@@ -910,7 +937,7 @@ func (s *server) overview(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// pools — список отслеживаемых пулов (для выпадающего списка «All pools»).
+// pools — list of tracked pools (for the "All pools" dropdown).
 func (s *server) pools(w http.ResponseWriter, r *http.Request) {
 	sn := s.snap(w)
 	if sn == nil {
@@ -923,8 +950,8 @@ func (s *server) pools(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"pools": out, "updated_at": sn.UpdatedAt.Unix()})
 }
 
-// ohlcv — свечи для графика. address = "all" даёт сводную картину по всем пулам:
-// объём суммируется, цена — равновзвешенный индекс (старт = 100).
+// ohlcv — candles for the chart. address = "all" gives a combined view across all pools:
+// volume is summed, price is an equal-weighted index (start = 100).
 func (s *server) ohlcv(w http.ResponseWriter, r *http.Request) {
 	addr := r.PathValue("address")
 	if addr == "all" {
@@ -943,6 +970,7 @@ func (s *server) ohlcv(w http.ResponseWriter, r *http.Request) {
 	if tf == "" {
 		tf = "hour"
 	}
+	// allowed aggregation values per timeframe
 	allowed := map[string][]int{"minute": {1, 5, 15}, "hour": {1, 4, 12}, "day": {1}}
 	aggs, ok := allowed[tf]
 	if !ok {
@@ -958,7 +986,7 @@ func (s *server) ohlcv(w http.ResponseWriter, r *http.Request) {
 		valid = valid || a == agg
 	}
 	if !valid {
-		httpError(w, http.StatusBadRequest, fmt.Sprintf("aggregate для %s: %v", tf, aggs))
+		httpError(w, http.StatusBadRequest, fmt.Sprintf("aggregate for %s: %v", tf, aggs))
 		return
 	}
 	limit := 100
@@ -986,7 +1014,7 @@ func (s *server) ohlcv(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// cacheGet возвращает свечи из кэша, если запись свежее ohlcvCacheTTL.
+// cacheGet returns candles from the cache if the entry is fresher than ohlcvCacheTTL.
 func (h *hub) cacheGet(key string) ([]Candle, bool) {
 	h.cmu.Lock()
 	defer h.cmu.Unlock()
@@ -997,17 +1025,17 @@ func (h *hub) cacheGet(key string) ([]Candle, bool) {
 	return e.v, true
 }
 
-// cacheSet кладёт свечи в кэш.
+// cacheSet stores candles in the cache.
 func (h *hub) cacheSet(key string, v []Candle) {
 	h.cmu.Lock()
 	defer h.cmu.Unlock()
 	h.cache[key] = cacheEntry{at: time.Now(), v: v}
 }
 
-// aggregateIndex строит сводные часовые свечи по всем пулам.
-// Для каждого пула цены нормируются: x' = x / C_first * 100 (C_first — первое закрытие),
-// пропущенные часы заполняются последним закрытием (плоская свеча, объём 0).
-// Цена индекса в час t = среднее x' по пулам, объём = сумма объёмов.
+// aggregateIndex builds combined hourly candles across all pools.
+// For each pool, prices are normalized: x' = x / C_first * 100 (C_first — first close),
+// and missing hours are filled with the last close (flat candle, volume 0).
+// Index price at hour t = mean of x' across pools, volume = sum of volumes.
 func aggregateIndex(pools []PoolData) []Candle {
 	tsSet := map[int64]bool{}
 	for _, p := range pools {
@@ -1022,7 +1050,7 @@ func aggregateIndex(pools []PoolData) []Candle {
 	sort.Slice(ts, func(i, j int) bool { return ts[i] < ts[j] })
 
 	byTs := make([]map[int64]Candle, len(pools))
-	base := make([]float64, len(pools)) // C_first каждого пула
+	base := make([]float64, len(pools)) // C_first of each pool
 	for i, p := range pools {
 		byTs[i] = map[int64]Candle{}
 		for _, c := range p.Hourly {
@@ -1032,7 +1060,7 @@ func aggregateIndex(pools []PoolData) []Candle {
 			base[i] = p.Hourly[0].C
 		}
 	}
-	last := make([]float64, len(pools)) // последнее известное закрытие пула
+	last := make([]float64, len(pools)) // last known close of each pool
 	var out []Candle
 	for _, t := range ts {
 		var o, h, l, c, v float64
@@ -1041,7 +1069,7 @@ func aggregateIndex(pools []PoolData) []Candle {
 			if base[i] <= 0 {
 				continue
 			}
-			k := 100 / base[i] // множитель нормировки
+			k := 100 / base[i] // normalization multiplier
 			cd, ok := byTs[i][t]
 			switch {
 			case ok:
@@ -1049,7 +1077,7 @@ func aggregateIndex(pools []PoolData) []Candle {
 			case last[i] > 0:
 				cd = Candle{T: t, O: last[i], H: last[i], L: last[i], C: last[i]} // forward-fill
 			default:
-				continue // пул ещё не начал торговаться в этом окне
+				continue // the pool has not started trading in this window yet
 			}
 			o += cd.O * k
 			h += cd.H * k
@@ -1059,14 +1087,15 @@ func aggregateIndex(pools []PoolData) []Candle {
 			n++
 		}
 		if n > 0 {
-			f := float64(n) // равновзвешенное среднее по пулам
+			f := float64(n) // equal-weighted mean across pools
 			out = append(out, Candle{T: t, O: o / f, H: h / f, L: l / f, C: c / f, V: v})
 		}
 	}
 	return out
 }
 
-// selectTrades возвращает сделки одного пула (?pool=<адрес>) или всех пулов (по умолчанию).
+// selectTrades returns the trades of one pool (?pool=<address>) or of all pools (default).
+// The bool is false if the requested pool is not among the tracked ones.
 func selectTrades(sn *Snapshot, pool string) ([]Trade, bool) {
 	var out []Trade
 	found := pool == "" || pool == "all"
@@ -1081,7 +1110,7 @@ func selectTrades(sn *Snapshot, pool string) ([]Trade, bool) {
 	return out, found
 }
 
-// flow — давление покупателей и продавцов (панель Trade flow).
+// flow — buyer vs seller pressure (the Trade flow panel).
 // BuyRatio = buy_usd / (buy_usd + sell_usd).
 func (s *server) flow(w http.ResponseWriter, r *http.Request) {
 	sn := s.snap(w)
@@ -1091,7 +1120,7 @@ func (s *server) flow(w http.ResponseWriter, r *http.Request) {
 	pool := r.URL.Query().Get("pool")
 	trades, ok := selectTrades(sn, pool)
 	if !ok {
-		httpError(w, http.StatusNotFound, "пул не найден среди отслеживаемых")
+		httpError(w, http.StatusNotFound, "pool not found among tracked pools")
 		return
 	}
 	var buy, sell float64
@@ -1116,12 +1145,12 @@ func (s *server) flow(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"pool": orAll(pool), "buy_volume_usd": buy, "sell_volume_usd": sell, "buy_ratio": ratio,
 		"net_flow_usd": buy - sell, "trades_analyzed": len(trades), "from": from, "to": to,
-		"note":       "считается по последним сделкам, которые отдаёт источник (до ~300 на пул)",
+		"note":       "computed from the recent trades retained in memory (up to the last 24h)",
 		"updated_at": sn.UpdatedAt.Unix(),
 	})
 }
 
-// orAll подставляет "all", если пул не указан.
+// orAll substitutes "all" when no pool is specified.
 func orAll(p string) string {
 	if p == "" {
 		return "all"
@@ -1129,8 +1158,8 @@ func orAll(p string) string {
 	return p
 }
 
-// volatility — панель Market volatility: 12 столбиков по 5 минут и текущее значение.
-// Для каждого пула считается RV, затем берётся медиана по пулам (отдельно для каждого столбика).
+// volatility — the Market volatility panel: 12 bars of 5 minutes and the current value.
+// RV is computed for each pool, then the median across pools is taken (separately for each bar).
 func (s *server) volatility(w http.ResponseWriter, r *http.Request) {
 	sn := s.snap(w)
 	if sn == nil {
@@ -1154,7 +1183,7 @@ func (s *server) volatility(w http.ResponseWriter, r *http.Request) {
 	}
 	series := make([]float64, volBuckets)
 	for i := range series {
-		series[i] = median(perBucket[i]) // медиана по пулам, в %
+		series[i] = median(perBucket[i]) // median across pools, in %
 	}
 	cur := median(totals)
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -1164,7 +1193,7 @@ func (s *server) volatility(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// signals — таблица «Latest model signals» + агрегированная точность.
+// signals — the "Latest model signals" table + aggregated accuracy.
 func (s *server) signals(w http.ResponseWriter, r *http.Request) {
 	sn := s.snap(w)
 	if sn == nil {
@@ -1174,6 +1203,7 @@ func (s *server) signals(w http.ResponseWriter, r *http.Request) {
 		s.signalsML(w, sn)
 		return
 	}
+	// row — one line of the signals table (baseline momentum model)
 	type row struct {
 		PoolAddress string  `json:"pool_address"`
 		Pool        string  `json:"pool"`
@@ -1206,7 +1236,7 @@ func (s *server) signals(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// wallets — «Wallet activity»: топ кошельков по объёму среди последних сделок.
+// wallets — "Wallet activity": top wallets by volume among the recent trades.
 // net_usd = buy_usd - sell_usd.
 func (s *server) wallets(w http.ResponseWriter, r *http.Request) {
 	sn := s.snap(w)
@@ -1215,13 +1245,14 @@ func (s *server) wallets(w http.ResponseWriter, r *http.Request) {
 	}
 	trades, ok := selectTrades(sn, r.URL.Query().Get("pool"))
 	if !ok {
-		httpError(w, http.StatusNotFound, "пул не найден среди отслеживаемых")
+		httpError(w, http.StatusNotFound, "pool not found among tracked pools")
 		return
 	}
 	limit := 10
 	if v, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && v > 0 && v <= 100 {
 		limit = v
 	}
+	// agg — per-wallet aggregate of trades
 	type agg struct {
 		Wallet   string  `json:"wallet"`
 		Trades   int     `json:"trades"`
@@ -1266,19 +1297,19 @@ func (s *server) wallets(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// simulate — «Execution simulator»: оценка проскальзывания по модели x*y=k.
+// simulate — "Execution simulator": slippage estimate using the x*y=k model.
 //
-// Допущения: ликвидность делится поровну между сторонами (R = reserve_usd / 2),
-// цена базового токена = P. Для пулов с концентрированной ликвидностью (CLMM)
-// это грубая оценка.
+// Assumptions: liquidity is split equally between the sides (R = reserve_usd / 2),
+// base token price = P. For concentrated-liquidity pools (CLMM)
+// this is a rough estimate.
 //
 //	fee    = defaultFeeBps / 10000
-//	eff    = notional * (1 - fee)                  — сумма, реально входящая в пул
+//	eff    = notional * (1 - fee)                  — amount actually entering the pool
 //	BUY:   tokens = (R/P) * eff / (R + eff);  impact = eff / (R + eff)
 //	SELL:  tIn = notional/P; dy = tIn*(1-fee); Y = R/P
 //	       outUSD = R * dy / (Y + dy);         impact = dy / (Y + dy)
 //	exec   = notional / tokens (buy)  |  outUSD / tIn (sell)
-//	slippage = |exec / P - 1|                      — полная стоимость с учётом комиссии
+//	slippage = |exec / P - 1|                      — full cost including the fee
 func (s *server) simulate(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Pool    string  `json:"pool"`
@@ -1287,7 +1318,7 @@ func (s *server) simulate(w http.ResponseWriter, r *http.Request) {
 		SizeUSD float64 `json:"size_usd"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req); err != nil {
-		httpError(w, http.StatusBadRequest, "некорректный JSON")
+		httpError(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
 	sn := s.snap(w)
@@ -1301,7 +1332,7 @@ func (s *server) simulate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if pd == nil {
-		httpError(w, http.StatusNotFound, "пул не найден среди отслеживаемых")
+		httpError(w, http.StatusNotFound, "pool not found among tracked pools")
 		return
 	}
 	side := strings.ToLower(req.Side)
@@ -1309,22 +1340,22 @@ func (s *server) simulate(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "side: buy | sell")
 		return
 	}
-	notional := req.SizeUSD // размер сделки в USD
+	notional := req.SizeUSD // trade size in USD
 	if notional <= 0 && req.SizeSol > 0 {
 		if sn.SolPriceUSD <= 0 {
-			httpError(w, http.StatusServiceUnavailable, "цена SOL недоступна, передайте size_usd")
+			httpError(w, http.StatusServiceUnavailable, "SOL price unavailable, pass size_usd")
 			return
 		}
 		notional = req.SizeSol * sn.SolPriceUSD // SOL -> USD
 	}
 	if notional <= 0 {
-		httpError(w, http.StatusBadRequest, "укажите size_sol или size_usd > 0")
+		httpError(w, http.StatusBadRequest, "specify size_sol or size_usd > 0")
 		return
 	}
 	P := pd.Pool.PriceUSD
 	R := pd.Pool.ReserveUSD / 2
 	if P <= 0 || R <= 0 {
-		httpError(w, http.StatusUnprocessableEntity, "нет данных о цене/резервах пула")
+		httpError(w, http.StatusUnprocessableEntity, "no price/reserve data for the pool")
 		return
 	}
 	fee := defaultFeeBps / 10000
@@ -1346,7 +1377,7 @@ func (s *server) simulate(w http.ResponseWriter, r *http.Request) {
 	}
 	var warnings []string
 	if notional > 0.05*R {
-		warnings = append(warnings, "размер сделки больше 5% резерва одной стороны — оценка неточна")
+		warnings = append(warnings, "trade size is more than 5% of one side's reserve — the estimate is inaccurate")
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"pool": pd.Pool.Name, "side": side, "model": "constant-product", "notional_usd": notional,
@@ -1360,8 +1391,8 @@ func (s *server) simulate(w http.ResponseWriter, r *http.Request) {
 // main
 // ---------------------------------------------------------------------------
 
-// withCORS разрешает запросы с любого origin (фронтенд хранит base URL в браузере)
-// и отвечает на preflight OPTIONS.
+// withCORS allows requests from any origin (the frontend stores the base URL in the browser)
+// and answers preflight OPTIONS requests.
 func withCORS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
@@ -1375,7 +1406,7 @@ func withCORS(next http.Handler) http.Handler {
 	})
 }
 
-// env возвращает переменную окружения или значение по умолчанию.
+// env returns an environment variable or the default value.
 func env(k, def string) string {
 	if v := os.Getenv(k); v != "" {
 		return v
@@ -1403,20 +1434,47 @@ func dotenvValue(path, key string) string {
 	return ""
 }
 
-// main настраивает маршруты, запускает фоновое обновление и HTTP-сервер.
-// Переменные окружения: PORT (8080), TRACKED_POOLS (6), WEB_DIR (.).
+// parsePoolAddresses splits a comma/whitespace-separated list of pool addresses,
+// removes empty entries and duplicates (keeping the first occurrence, so the
+// configured order is preserved) and caps the list at maxTrackedPools.
+// Solana addresses are case-sensitive, so they are not lowercased.
+func parsePoolAddresses(raw string) []string {
+	fields := strings.FieldsFunc(raw, func(r rune) bool {
+		return r == ',' || r == ';' || r == ' ' || r == '\t' || r == '\n' || r == '\r'
+	})
+	seen := map[string]bool{}
+	var out []string
+	for _, f := range fields {
+		if f == "" || seen[f] {
+			continue
+		}
+		seen[f] = true
+		out = append(out, f)
+		if len(out) == maxTrackedPools {
+			log.Printf("POOL_ADDRESSES: only the first %d addresses are used", maxTrackedPools)
+			break
+		}
+	}
+	return out
+}
+
+// main sets up routes, starts the background refresh and the HTTP server.
+// Environment variables: PORT (8080), POOL_ADDRESSES (required, comma-separated
+// pool addresses; may also be set in .env), COINGECKO_PRO_API_KEY, WEB_DIR (.),
+// INFERENCE_URL (optional).
 func main() {
-	n, err := strconv.Atoi(env("TRACKED_POOLS", strconv.Itoa(defaultTrackedPools)))
-	if err != nil || n < 1 || n > 20 {
-		n = defaultTrackedPools
+	addrs := parsePoolAddresses(env("POOL_ADDRESSES", dotenvValue(".env", "POOL_ADDRESSES")))
+	if len(addrs) == 0 {
+		log.Fatalf("POOL_ADDRESSES is required: comma-separated Solana pool addresses (set env or .env)")
 	}
 	proAPIKey := env("COINGECKO_PRO_API_KEY", dotenvValue(".env", "COINGECKO_PRO_API_KEY"))
 	if proAPIKey == "" {
-		log.Printf("COINGECKO_PRO_API_KEY отсутствует: time-ranged trades отключены; задайте env или .env")
+		log.Printf("COINGECKO_PRO_API_KEY is missing: time-ranged trades are disabled; set env or .env")
 	}
 	h := &hub{
 		g:     &gecko{http: &http.Client{Timeout: 15 * time.Second}, lim: newLimiter(requestsPerMinute), proLim: newLimiter(proRequestsPerMinute), proAPIKey: proAPIKey},
-		n:     n,
+		addrs: addrs,
+		n:     len(addrs),
 		cache: map[string]cacheEntry{},
 	}
 	store, err := openSignalStore()
@@ -1425,10 +1483,10 @@ func main() {
 	}
 	defer store.db.Close()
 	h.signals = store
-	if u := os.Getenv("INFERENCE_URL"); u != "" { // например http://localhost:8001
+	if u := os.Getenv("INFERENCE_URL"); u != "" { // e.g. http://localhost:8001
 		h.inf = &inferenceClient{base: u, http: &http.Client{Timeout: inferenceTimeout}}
 		h.trk = newTracker()
-		log.Printf("ML-инференс: %s", u)
+		log.Printf("ML inference: %s", u)
 	}
 	go h.run(context.Background())
 
@@ -1450,10 +1508,10 @@ func main() {
 	mux.HandleFunc("POST /api/predict", s.predictNow)
 	mux.HandleFunc("GET /api/microstructure", s.microstructure)
 	mux.HandleFunc("POST /api/decision", s.decision)
-	// фронтенд (index.html, app.js, styles.css) раздаётся из WEB_DIR
+	// the frontend (index.html, app.js, styles.css) is served from WEB_DIR
 	mux.Handle("/", http.FileServer(http.Dir(env("WEB_DIR", "."))))
 
 	addr := ":" + env("PORT", "8080")
-	log.Printf("qMeridian backend listening on %s; tracking %d pools", addr, n)
+	log.Printf("qMeridian backend listening on %s; tracking %d pools", addr, len(addrs))
 	log.Fatal(http.ListenAndServe(addr, withCORS(mux)))
 }

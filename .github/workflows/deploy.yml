@@ -29,6 +29,7 @@ jobs:
         env:
           ECR_REGISTRY: 123456789012.dkr.ecr.us-east-1.amazonaws.com
           COINGECKO_PRO_API_KEY: validation-only
+          POOL_ADDRESSES: validation-only
           DOMAIN_NAME: qmeridian-validation.example
         run: docker compose -f compose.yaml config --quiet
 
@@ -112,9 +113,11 @@ jobs:
           IMAGE_TAG: ${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           ECR_REGISTRY: ${{ steps.registry.outputs.url }}
           PARAMETER_NAME: ${{ vars.COINGECKO_SSM_PARAMETER || '/solstice/COINGECKO_PRO_API_KEY' }}
+          POOL_PARAMETER_NAME: ${{ vars.POOL_SSM_PARAMETER || '/solstice/POOL_ADDRESSES' }}
           DOMAIN_NAME: ${{ vars.DOMAIN_NAME }}
         run: |
           [[ "$PARAMETER_NAME" =~ ^/solstice/[A-Za-z0-9_/-]+$ ]] || { echo 'Invalid SSM parameter path'; exit 1; }
+          [[ "$POOL_PARAMETER_NAME" =~ ^/solstice/[A-Za-z0-9_/-]+$ ]] || { echo 'Invalid pool SSM parameter path'; exit 1; }
           [[ "$DOMAIN_NAME" =~ ^[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]] || { echo 'Set production variable DOMAIN_NAME to your public hostname, for example app.example.com'; exit 1; }
           for attempt in $(seq 1 60); do
             ping="$(aws ssm describe-instance-information \
@@ -127,7 +130,7 @@ jobs:
           script_b64="$(base64 -w0 deploy/ec2-deploy.sh)"
           compose_b64="$(base64 -w0 compose.yaml)"
           caddyfile_b64="$(base64 -w0 Caddyfile)"
-          remote="echo ${script_b64} | base64 -d | bash -s -- '${AWS_REGION}' '${ECR_REGISTRY}' '${IMAGE_TAG}' '${PARAMETER_NAME}' '${DOMAIN_NAME}' '${caddyfile_b64}' '${compose_b64}'"
+          remote="echo ${script_b64} | base64 -d | bash -s -- '${AWS_REGION}' '${ECR_REGISTRY}' '${IMAGE_TAG}' '${PARAMETER_NAME}' '${DOMAIN_NAME}' '${caddyfile_b64}' '${compose_b64}' '${POOL_PARAMETER_NAME}'"
           parameters="$(jq -cn --arg command "$remote" '{commands:[$command]}')"
           command_id="$(aws ssm send-command \
             --instance-ids "$EC2_INSTANCE_ID" \
