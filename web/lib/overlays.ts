@@ -7,7 +7,8 @@ import { horizonOf, ok, signed } from './format';
 // bp — средний прогноз доходности по всем моделям return, P0 — последняя цена закрытия,
 // h — горизонт в минутах. Множитель √h — масштабирование волатильности со временем (случайное блуждание).
 export function buildFan(detail: Dict | null, candles: Candle[]): Fan | null {
-  const last = candles[candles.length - 1];
+  // опорная свеча — на момент прогноза, чтобы веер не прыгал вслед за живой ценой
+  const last = [...candles].reverse().find((c) => c.T <= (detail?.updated_at ?? 0)) || candles[candles.length - 1];
   if (!detail || !last) return null;
   const models: Dict[] = detail.forecast.models?.filter((m: Dict) => m.kind === 'return') || [];
   if (!models.length) return null;
