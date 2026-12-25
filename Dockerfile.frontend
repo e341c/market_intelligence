@@ -8,7 +8,8 @@ COPY . .
 # rewrites() in next.config.mjs is evaluated during the build,
 # so the backend address must be known here, not only at runtime.
 ARG BACKEND_URL=http://backend:8080
-ENV BACKEND_URL=$BACKEND_URL NEXT_TELEMETRY_DISABLED=1
+ARG NEXT_PUBLIC_WS_URL=wss://qmeridian.click
+ENV BACKEND_URL=$BACKEND_URL NEXT_TELEMETRY_DISABLED=1 NEXT_PUBLIC_WS_URL=$NEXT_PUBLIC_WS_URL
 RUN npm run build
 
 # Runtime stage: only the standalone server and static files.
