@@ -14,7 +14,7 @@ RUN python -m pip install --no-cache-dir --retries 5 --timeout 120 \
     -r requirements-inference.txt
 COPY inference ./inference
 COPY src ./src
-COPY artifacts/models ./artifacts/models
+COPY artifacts/checkpoints ./artifacts/checkpoints
 RUN chown -R 10001:10001 /app
 USER 10001:10001
 EXPOSE 8001

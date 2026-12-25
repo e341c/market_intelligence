@@ -10,6 +10,7 @@ import (
 	"log"
 	"math"
 	"net/http"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -41,41 +42,50 @@ type infItem struct {
 	FlowFrom int64     `json:"flow_from"` // с какого момента поток известен полностью
 }
 
-// flowBar - объём покупок и продаж за одну минуту.
+// flowBar - поток ордеров за одну минуту.
 type flowBar struct {
-	T    int64   `json:"t"`
-	Buy  float64 `json:"buy"`
-	Sell float64 `json:"sell"`
+	T            int64   `json:"t"`              // unix-время начала минуты
+	Buy          float64 `json:"buy"`            // сумма покупок, USD
+	Sell         float64 `json:"sell"`           // сумма продаж, USD
+	TradeCount   int     `json:"trade_count"`    // число сделок buy и sell
+	AvgTradeSize float64 `json:"avg_trade_size"` // средний размер сделки, USD
+	MaxTradeSize float64 `json:"max_trade_size"` // самая крупная сделка, USD
 }
 
 // flowBars агрегирует сделки по минутам и возвращает сохранённую границу непрерывного покрытия.
+// Формулы на минуту:
+//
+//	avg_trade_size = (buy + sell) / trade_count
+//	max_trade_size = max(USD каждой сделки)
 func flowBars(trades []Trade, asOf, coverageFrom int64) ([]flowBar, int64) {
-	m := map[int64]*flowBar{}
+	m := map[int64]*flowBar{} // ключ: начало минуты
 	for _, tr := range trades {
-		min := tr.Time / 60 * 60
-		if min > asOf {
+		minute := tr.Time / 60 * 60 // округление вниз до минуты
+		if minute > asOf || (tr.Kind != "buy" && tr.Kind != "sell") {
 			continue
 		}
-		b := m[min]
+		b := m[minute]
 		if b == nil {
-			b = &flowBar{T: min}
-			m[min] = b
+			b = &flowBar{T: minute}
+			m[minute] = b
 		}
-		switch tr.Kind {
-		case "buy":
+		if tr.Kind == "buy" {
 			b.Buy += tr.USD
-		case "sell":
+		} else {
 			b.Sell += tr.USD
 		}
+		b.TradeCount++
+		b.MaxTradeSize = max(b.MaxTradeSize, tr.USD)
 	}
 	out := make([]flowBar, 0, len(m))
 	for _, b := range m {
+		b.AvgTradeSize = (b.Buy + b.Sell) / float64(b.TradeCount) // TradeCount >= 1
 		out = append(out, *b)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].T < out[j].T })
 	if coverageFrom <= 0 {
-		coverageFrom = asOf + 60
-	} // без успешной загрузки нельзя считать поток нулевым
+		coverageFrom = asOf + 60 // без успешной загрузки нельзя считать поток нулевым
+	}
 	return out, coverageFrom
 }
 
@@ -458,8 +468,38 @@ func (s *server) signalHistory(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"signals": rows})
 }
 
+// queryInt читает целочисленный query-параметр; при пустом/некорректном значении возвращает def.
+func queryInt(q url.Values, key string, def int) int {
+	v, err := strconv.Atoi(q.Get(key))
+	if err != nil {
+		return def
+	}
+	return v
+}
+
+func queryFloat(q url.Values, key string, def float64) float64 {
+	v, err := strconv.ParseFloat(q.Get(key), 64)
+	if err != nil {
+		return def
+	}
+	return v
+}
+
+// consensusHistory — GET /api/signals/consensus.
+// Параметры (все необязательные): pool, side (buy|sell|neutral), result (pending|hit|miss|neutral),
+// minScore (мин. |score|, 0 = без ограничения), horizon (минуты), limit (1..500), offset.
 func (s *server) consensusHistory(w http.ResponseWriter, r *http.Request) {
-	result, err := s.h.signals.consensusHistory(r.URL.Query().Get("pool"), 100)
+	query := r.URL.Query()
+
+	result, err := s.h.signals.consensusHistory(consensusHistoryFilter{
+		Pool:     query.Get("pool"),
+		Side:     query.Get("side"),
+		Result:   query.Get("result"),
+		MinScore: queryFloat(query, "minScore", 0), // 0 => условие ABS(score) >= 0 всегда истинно
+		Limit:    queryInt(query, "limit", 100),    // 100 => значение по умолчанию (в store проверяется диапазон)
+		Offset:   queryInt(query, "offset", 0),
+		Horizon:  queryInt(query, "horizon", 0), // 0 => все горизонты
+	}, 100)
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, "consensus history unavailable")
 		return

@@ -20,9 +20,13 @@ import numpy as np
 import pandas as pd
 import torch
 
+# LoadedModel: same checkpoint loading, column order, x/y scalers and activation as serving.
+# Importing inference.server also loads all models, so run from the repository root.
+from inference.server import LoadedModel, horizon_of
+
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG_PATH = ROOT / "inference" / "models.json"
-DEFAULT_DATASET = ROOT / "data" / "features" / "training_dataset.parquet"
+DEFAULT_DATASET = ROOT / "data" / "features" / "training_dataset_new.parquet"
 DEFAULT_OUTPUT = ROOT / "web" / "model-quality.json"
 TRAIN_FRACTION = 0.70
 VALIDATION_FRACTION = 0.15
@@ -122,21 +126,23 @@ def main() -> None:
 
     specs = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
     rows: list[dict] = []
+    scalers: dict[str, dict] = {}  # model name -> which scalers were applied
     for spec in specs:
-        name = spec["name"]
-        feature_names, target_names = spec["features"], spec["targets"]
+        spec["weights"] = str(ROOT / spec["weights"])  # absolute path to the checkpoint
+        model = LoadedModel(spec)  # also reorders spec features/targets to training order
+        name = model.name
+        feature_names, target_names = model.spec["features"], model.spec["targets"]
+        scalers[name] = {"x": model.x_scaler is not None, "y": model.y_scaler is not None}
+
         missing = (set(feature_names) | set(target_names)) - set(frame.columns)
         if missing:
             raise ValueError(f"{name}: dataset is missing columns: {', '.join(sorted(missing))}")
-        if any(target.startswith("target_") for target in feature_names):
+        if any(column.startswith("target_") for column in feature_names):
             raise ValueError(f"{name}: a target column is included as an input feature")
 
-        model = model_from_spec(spec)
         x_test = torch.as_tensor(test[feature_names].to_numpy(dtype=np.float32, copy=True))
-        with torch.no_grad():
-            predictions = model(x_test).cpu().numpy()
-        if spec.get("activation") == "sigmoid":
-            predictions = 1.0 / (1.0 + np.exp(-predictions))
+        # x scaling -> network -> inverse y scaling -> activation
+        predictions = model.predict(x_test)
 
         for index, target_name in enumerate(target_names):
             y_test = test[target_name].to_numpy(dtype=np.float64)
@@ -144,27 +150,36 @@ def main() -> None:
             y_hat = predictions[:, index].astype(np.float64)
             finite = np.isfinite(y_test) & np.isfinite(y_hat)
             y_test, y_hat = y_test[finite], y_hat[finite]
-            if spec["kind"] == "direction":
-                non_neutral = y_test != 0
-                actual_up = y_test[non_neutral] > 0
-                predicted_up = y_hat[non_neutral] >= 0.5
-                majority_up = int(np.count_nonzero(y_train > 0)) >= int(np.count_nonzero(y_train < 0))
-                baseline = binary_metrics(actual_up, np.full(len(actual_up), majority_up, dtype=bool))
-                metrics = binary_metrics(actual_up, predicted_up)
-                rows.append({
-                    "model": name, "kind": spec["kind"], "target": target_name,
-                    "horizon_min": int(target_name.rsplit("_", 1)[1].removesuffix("m")),
-                    "n_test": int(len(actual_up)), "n_test_neutral_excluded": int(len(y_test) - len(actual_up)),
-                    "metrics": metrics, "baseline": baseline,
+            row = {"model": name, "kind": model.kind, "target": target_name,
+                   "horizon_min": horizon_of(target_name)}
+
+            if model.kind == "direction":
+                # negative labels mean signed targets (up > 0), otherwise 0/1 labels (up > 0.5)
+                signed = bool(np.nanmin(y_train) < 0)
+                # if signed and model.spec.get("activation") == "sigmoid":
+                #     raise ValueError(f"{name}: sigmoid output does not match signed labels")
+                threshold = 0.0 if signed else 0.5
+                # signed labels: 0 is neutral and excluded
+                keep = y_test != 0 if signed else np.ones(len(y_test), dtype=bool)
+                actual_up = y_test[keep] > threshold
+                # predicted_up = y_hat[keep] > threshold
+                # predictions mapped to 0..1 split at 0.5; raw outputs split like the labels
+                unit_output = model.spec.get("activation") in ("sigmoid", "tanh_to_unit")
+                predicted_up = y_hat[keep] > (0.5 if unit_output else threshold)
+                train_labels = y_train[y_train != 0] if signed else y_train
+                # baseline: always predict the majority direction of the train split
+                majority_up = bool(np.mean(train_labels > threshold) >= 0.5)
+                row.update({
+                    "n_test": int(len(actual_up)),
+                    "n_test_neutral_excluded": int(len(y_test) - len(actual_up)),
+                    "metrics": binary_metrics(actual_up, predicted_up),
+                    "baseline": binary_metrics(actual_up, np.full(len(actual_up), majority_up)),
                 })
             else:
-                metrics = regression_metrics(y_test, y_hat, y_train)
-                rows.append({
-                    "model": name, "kind": spec["kind"], "target": target_name,
-                    "horizon_min": int(target_name.rsplit("_", 1)[1].removesuffix("m")),
-                    "n_test": int(len(y_test)), "unit": "bp",
-                    "metrics": metrics,
-                })
+                # return / volatility / mfe / mae: errors in bp against the train mean
+                row.update({"n_test": int(len(y_test)), "unit": "bp",
+                            "metrics": regression_metrics(y_test, y_hat, y_train)})
+            rows.append(row)
 
     report = {
         "report_version": 1,
@@ -180,7 +195,7 @@ def main() -> None:
             "train": {"n": len(train), "start_utc": iso_utc(train.timestamp.min()), "end_utc": iso_utc(train.timestamp.max())},
             "validation": {"n": len(validation), "start_utc": iso_utc(validation.timestamp.min()), "end_utc": iso_utc(validation.timestamp.max())},
             "test": {"n": len(test), "start_utc": iso_utc(test.timestamp.min()), "end_utc": iso_utc(test.timestamp.max())},
-            "feature_transform": "none; inference consumes the configured features directly; no fitted scaler is used",
+            "feature_transform": scalers,  # actual x/y scaler use per model
             "feature_target_separation": "verified; no target_* columns are configured as model inputs",
             "regression_baseline": "constant mean of each target computed on the train split only",
             "direction_baseline": "majority non-neutral direction computed on the train split only",

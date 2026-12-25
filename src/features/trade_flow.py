@@ -1,9 +1,11 @@
 import numpy as np
 
+from src.features.windows import WINDOWS
+
 
 def add_flow_features(
     df,
-    windows: tuple[int, ...] = (5, 15, 30, 60),
+    windows: tuple[int, ...] = WINDOWS,
     eps: float = 1e-8,
 ):
     df = df.copy()
@@ -28,6 +30,9 @@ def add_flow_features(
     # Relative buy/sell proportions
     df["buy_volume_ratio"] = buy / (total + eps)
     df["sell_volume_ratio"] = sell / (total + eps)
+
+    # Handle dead bars later
+    df["is_dead_bar"] = (total == 0).astype("int8")
     
     df["trade_count"] = np.log1p(
         df["trade_count"].clip(lower=0)
@@ -40,6 +45,7 @@ def add_flow_features(
     df["max_trade_size"] = np.log1p(
         df["max_trade_size"].clip(lower=0)
     )
+    
 
     # Rolling trade flow
     for window in windows:
@@ -55,33 +61,3 @@ def add_flow_features(
 
     return df
 
-
-# def add_flow_features(
-#         df,
-#         windows: tuple[int, ...] = (5, 15, 30, 60)):
-#     df = df.copy()
-
-#     df["volume_delta"] = (
-#         df["buy_volume"] - df["sell_volume"]
-#     )
-
-#     total = (
-#         df["buy_volume"] + df["sell_volume"]
-#     )
-
-#     df["tfi"] = (
-#         df["volume_delta"] /
-#         total.replace(0, np.nan)
-#     )
-
-#     for window in windows:
-#         buy = df["buy_volume"].rolling(window).sum()
-#         sell = df["sell_volume"].rolling(window).sum()
-
-#         total = buy + sell
-
-#         df[f"tfi_{window}m"] = (
-#             (buy - sell) / total.replace(0, np.nan)
-#         )
-
-#     return df

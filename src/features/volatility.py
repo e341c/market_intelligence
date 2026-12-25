@@ -1,15 +1,16 @@
-
 import numpy as np
 import pandas as pd
 
-# Имя колонки с логарифмической доходностью за 1 минуту (считается в add_price_features)
-RETURN_COL = "return_1m_log"
+from src.features.windows import WINDOWS
 
+# Имя колонки с логарифмической доходностью за 1 минуту (считается в add_price_features)
+RETURN_COL = "return_5m_log"
+ATR_PERIODS = (5, 10, 15, 30, 60)
 
 def add_volatility_features(
     df: pd.DataFrame,
-    windows: tuple[int, ...] = (5, 15, 30, 60),
-    atr_period: int = 14,
+    windows: tuple[int, ...] = WINDOWS,
+    atr_periods: tuple[int, ...] = ATR_PERIODS,
     group_col: str | None = "pool_address",
 ) -> pd.DataFrame:
     """Добавляет volatility_Xm, atr_14, natr_14, high_low_volatility, parkinson_volatility_Xm.
@@ -49,14 +50,17 @@ def add_volatility_features(
         ],
         axis=1,
     ).max(axis=1)
+    
+    for atr_period in atr_periods:
+        # 4. ATR = скользящее среднее True Range за atr_period строк (в единицах цены)
+        df[f"atr_{atr_period}"] = true_range.groupby(key, sort=False).transform(
+            lambda s: s.rolling(window=atr_period, min_periods=atr_period).mean()
+        )
 
-    # 4. ATR = скользящее среднее True Range за atr_period строк (в единицах цены)
-    df["atr_14"] = true_range.groupby(key, sort=False).transform(
-        lambda s: s.rolling(window=atr_period, min_periods=atr_period).mean()
-    )
+        # 5. NATR = log(ATR / close)
+        df[f"natr_{atr_period}"] = np.log1p(df[f"atr_{atr_period}"] / df["close"])
 
-    # 5. NATR = ATR / close * 100 (ATR в процентах от цены, не зависит от уровня цены)
-    df["natr_14"] = df["atr_14"] / df["close"] * 100
+
 
     # 6. High-Low volatility = sqrt(log(high / low)^2) = |log(high / low)|
     squared_range = np.log(df["high"] / df["low"]) ** 2

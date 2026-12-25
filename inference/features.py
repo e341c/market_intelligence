@@ -78,7 +78,9 @@ def _prepare_trades(flow, flow_from, candles, as_of):
         trades.at[bucket, "buy_volume"] = buy
         trades.at[bucket, "sell_volume"] = sell
         # These fields are not recoverable from buy/sell totals.
-        trades.at[bucket, "trade_count"] = item.get("trade_count", 1.0)
+        # trades.at[bucket, "trade_count"] = item.get("trade_count", 1.0)
+        # trade_count — number of trades in the minute; NaN (not 1) if the backend did not send it
+        trades.at[bucket, "trade_count"] = item.get("trade_count", np.nan)
         trades.at[bucket, "avg_trade_size"] = item.get("avg_trade_size", np.nan)
         trades.at[bucket, "max_trade_size"] = item.get("max_trade_size", np.nan)
         trades.at[bucket, "volume_delta"] = buy - sell

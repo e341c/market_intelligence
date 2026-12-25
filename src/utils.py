@@ -247,17 +247,33 @@ FLOOR = 1e-8
 # ФУНКЦИИ
 # ============================================================
 
-def predict(model, X, batch_size=BATCH_SIZE):
-    """Считает предсказания модели батчами и возвращает numpy-массив формы (N, число таргетов)."""
-    # Выключаем dropout / batchnorm-обновления
+# Lower bound for forecasts: ratio/log metrics break on values <= 0; targets are ~1e-3, so 1e-6 is far below the real range
+Y_FLOOR = 1e-6
+
+
+def predict(model, X, batch_size=BATCH_SIZE, y_scaler=None):
+    """Computes model forecasts in batches and returns a numpy array of shape (N, n_targets).
+    If y_scaler is given (the scaler fit on y_train), the output is converted back to
+    ORIGINAL volatility units; otherwise the raw model output is returned."""
+    # Switch off dropout / batchnorm updates
     model.eval()
     outputs = []
-    # no_grad: не строим граф градиентов, экономим память и время
+    # no_grad: no gradient graph, saves memory and time
     with torch.no_grad():
         for i in range(0, len(X), batch_size):
             xb = X[i:i + batch_size].to(DEVICE)
             outputs.append(model(xb).detach().cpu())
-    return torch.cat(outputs).numpy()
+    z = torch.cat(outputs)                              # model output, (N, n_targets), scaled y
+
+    if y_scaler is not None:
+        # The scaler is affine: z = a*y + b, so b = transform(0) and a = transform(1) - transform(0)
+        zeros = torch.zeros(1, z.shape[-1])
+        b = y_scaler.transform(zeros)                   # offset: -mean_train / std_train
+        a = y_scaler.transform(zeros + 1.0) - b         # slope: 1 / std_train
+        z = (z - b) / a                                 # inverse: y = (z - b) / a, original units
+        # Clamp so log/ratio metrics stay defined (a linear model can output values <= 0)
+        z = z.clamp(min=Y_FLOOR)
+    return z.numpy()
 
 
 def ratio_score(y_hat, y):
@@ -338,11 +354,11 @@ def regression_metrics(y_hat, y):
     }
 
 
-def evaluate_split(model, X, y, df, split_name, train_median, target, baseline_feature, horizon):
+def evaluate_split(model, X, y, df, split_name, train_median, target, baseline_feature, horizon, y_scaler):
     """Оценка модели на одной выборке (val или test).
     Возвращает: summary - таблицу метрик, details - словарь {таргет: DataFrame для графиков}."""
     # Предсказания и факт: (N, 4) numpy
-    y_hat_all = predict(model, X)
+    y_hat_all = predict(model, X, y_scaler=y_scaler)
     y_all = y.detach().cpu().numpy()
 
     rows = []       # строки итоговой таблицы
@@ -358,26 +374,37 @@ def evaluate_split(model, X, y, df, split_name, train_median, target, baseline_f
         preds = {'model': y_hat, 'persist': base, 'const': const}
         metrics = {name: regression_metrics(p, y_true) for name, p in preds.items()}
 
+        # Spearman для постоянного прогноза не определён (std = 0, все ранги равны).
+        # Ставим 0.0: у константы нет ранговой информации о таргете, т.е. связь нулевая
+        for name, p in preds.items():
+            # Константный прогноз: Spearman не определён, проверяем размах значений вместо точного std == 0
+            if np.ptp(p) < 1e-12:
+                metrics[name]['Spearman'] = 0.0
+            # if np.std(p) == 0:
+            #     metrics[name]['Spearman'] = 0.0
+
         # Hit-флаги для каждого прогнозиста
         hits = {name: (ratio_score(p, y_true) >= THRESHOLD).astype(int) for name, p in preds.items()}
 
-        # Skill score = 1 - LogMAE_model / LogMAE_persist: > 0 модель лучше персистентности, <= 0 не лучше
-        # skill = 1.0 - metrics['model']['LogMAE'] / (metrics['persist']['LogMAE'] + EPS)
-        
         # LogMAE каждого прогнозиста (чем меньше, тем лучше)
         lm = {name: metrics[name]['LogMAE'] for name in preds}
-        # Skill = 1 - LogMAE_model / LogMAE_baseline: > 0 модель лучше бейзлайна, <= 0 не лучше
-        skill_persist = 1.0 - lm['model'] / (lm['persist'] + EPS)
-        skill_const = 1.0 - lm['model'] / (lm['const'] + EPS)
+
+        # Skill каждого прогнозиста относительно каждого бейзлайна:
+        # skill = 1 - LogMAE_who / LogMAE_baseline; > 0 лучше бейзлайна, <= 0 не лучше
+        skill_persist = {name: 1.0 - lm[name] / (lm['persist'] + EPS) for name in preds}
+        skill_const = {name: 1.0 - lm[name] / (lm['const'] + EPS) for name in preds}
+        # Бейзлайн относительно самого себя равен 0 по определению (EPS даёт лишь шум)
+        skill_persist['persist'] = 0.0
+        skill_const['const'] = 0.0
 
         for name in preds:
             # Hit rate на неперекрывающихся строках с доверительным интервалом
             p, ci, n_ind = hit_rate_ci(hits[name], horizon[t])
             row = {'split': split_name, 'target': t, 'who': name, **metrics[name],
-                   'Hit_indep%': p, 'CI95±': ci, 'N_indep': n_ind}
-            # Skill имеет смысл только для модели
-            row['Skill_vs_persist'] = skill_persist if name == 'model' else np.nan
-            row['Skill_vs_const'] = skill_const if name == 'model' else np.nan
+                    'Hit_indep%': p, 'CI95±': ci, 'N_indep': n_ind}
+            # Skill теперь заполнен для всех строк, NaN не остаётся
+            row['Skill_vs_persist'] = skill_persist[name]
+            row['Skill_vs_const'] = skill_const[name]
             rows.append(row)
 
         # Данные для графиков
@@ -442,3 +469,60 @@ def plot_details(details, split_name):
 
         plt.tight_layout()
         plt.show()
+
+
+import numpy as np
+import pandas as pd
+
+
+def feature_target_correlation(df, features: list[str], target: str, n_chunks: int = 5) -> pd.DataFrame:
+    """
+    Ranks features by their correlation with one target.
+
+    df       - TRAIN dataframe, rows sorted by time
+    features - names of the feature columns
+    target   - name of the target column
+    n_chunks - number of consecutive time blocks for the stability check
+
+    Returns a table indexed by feature name, strongest |spearman| first.
+    """
+    # Feature matrix, shape (N, num_features)
+    x = pd.DataFrame(df[features].to_numpy(), columns=features, dtype=float)
+    # Target vector, shape (N,)
+    y = pd.Series(df[[target]].to_numpy().ravel(), dtype=float)
+
+    # Pearson (linear relation): r = cov(x, y) / (std(x) * std(y))
+    pearson = x.corrwith(y)
+
+    # Spearman (monotonic relation, robust to outliers): Pearson of the ranks
+    spearman = x.rank().corrwith(y.rank())
+
+    # Spearman of |x|: finds "large move in either direction" relations, typical for volatility
+    abs_spearman = x.abs().rank().corrwith(y.rank())
+
+    # Row indices of n_chunks consecutive time blocks
+    chunks = np.array_split(np.arange(len(x)), n_chunks)
+
+    # Spearman inside every block, shape (num_features, n_chunks)
+    by_chunk = pd.DataFrame(
+        {i: x.iloc[idx].rank().corrwith(y.iloc[idx].rank()) for i, idx in enumerate(chunks)}
+    )
+
+    # Share of blocks whose sign matches the sign on the whole data: count(match) / n_chunks
+    same_sign = np.sign(by_chunk).eq(np.sign(spearman), axis=0).mean(axis=1)
+
+    # Weakest block: min_i |spearman_i|
+    weakest = by_chunk.abs().min(axis=1)
+
+    table = pd.DataFrame(
+        {
+            "pearson": pearson,
+            "spearman": spearman,
+            "abs_spearman": abs_spearman,
+            "same_sign": same_sign,
+            "weakest_chunk": weakest,
+        }
+    )
+
+    # Strongest first; constant features give NaN and go to the bottom
+    return table.sort_values("spearman", key=np.abs, ascending=False, na_position="last")

@@ -65,7 +65,7 @@ The training workflow is documented in the notebooks and currently runs as noteb
 4. `notebooks/04_dataset_preparation.ipynb` validates and prepares the model dataset.
 5. `notebooks/05_models_training.ipynb` trains the configured return, direction, future-volatility, MFE, and MAE PyTorch models, evaluates them on chronological splits, and saves state dictionaries. `inference/models.json` records the checkpoint path, model class, ordered inputs, and targets used by inference.
 
-The training notebook uses a chronological 70% train / 15% validation / 15% test split and a 60-row purge gap around split boundaries. The inference service does not fit or apply a scaler; it passes configured features directly to the saved model. Raw datasets are not committed to this repository (`data/` is git-ignored), and training is not required to run the app because the configured checkpoints are provided under `artifacts/models/`. To reproduce training, first obtain the required historical data and generated parquet files, configure the pool/date constants in the data notebooks, then execute the notebooks in order in a Python environment with Jupyter, PyTorch, pandas, NumPy, PyArrow, and the CoinGecko SDK available.
+The training notebook uses a chronological 70% train / 15% validation / 15% test split and a 60-row purge gap around split boundaries. The inference service does not fit or apply a scaler; it passes configured features directly to the saved model. Raw datasets are not committed to this repository (`data/` is git-ignored), and training is not required to run the app because the configured checkpoints are provided under `artifacts/checkpoints/`. To reproduce training, first obtain the required historical data and generated parquet files, configure the pool/date constants in the data notebooks, then execute the notebooks in order in a Python environment with Jupyter, PyTorch, pandas, NumPy, PyArrow, and the CoinGecko SDK available.
 
 ### Evaluation
 
@@ -94,7 +94,7 @@ The evaluator mirrors the training notebook's chronological 70/15/15 split and 6
 - Python `3.10`.
 - Node.js and npm (for the Next.js frontend).
 - A CoinGecko Pro API key for timestamp-ranged trades and complete trade-flow features. Without it, the API still starts, but trade history and some live model signals are unavailable.
-- The model weights under `artifacts/models/` (included in this repository).
+- The model weights under `artifacts/checkpoints/` (included in this repository).
 
 ### 1. Configure the API key
 
@@ -266,7 +266,7 @@ src/features/           Shared feature engineering pipeline used in training and
 src/labels/             Future return, direction, volatility, MFE, and MAE targets
 src/models/             PyTorch model definitions
 notebooks/              Exploration, feature, target, dataset, and training workflow
-artifacts/models/       PyTorch checkpoint weights
+artifacts/checkpoints/       PyTorch checkpoint weights
 signals_db.go           SQLite storage for predictions, consensus, and settled outcomes
 compose.yaml            EC2 services and Caddy reverse proxy
 deploy/                 CloudFormation and deployment scripts
