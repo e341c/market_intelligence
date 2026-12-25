@@ -1,0 +1,29 @@
+# Build stage: install dependencies and compile Next.js.
+FROM node:22-bookworm-slim AS build
+WORKDIR /src
+# Manifests first, so the dependency layer is cached until they change.
+COPY package.json package-lock.json ./
+RUN npm ci
+COPY . .
+# rewrites() in next.config.mjs is evaluated during the build,
+# so the backend address must be known here, not only at runtime.
+ARG BACKEND_URL=http://backend:8080
+ENV BACKEND_URL=$BACKEND_URL NEXT_TELEMETRY_DISABLED=1
+RUN npm run build
+
+# Runtime stage: only the standalone server and static files.
+FROM node:22-bookworm-slim
+# Unprivileged user with the same UID as in the backend image.
+RUN useradd --system --uid 10001 --create-home app
+WORKDIR /app
+COPY --from=build --chown=10001:10001 /src/.next/standalone ./
+# standalone output does not include static assets or public/, copy them separately
+COPY --from=build --chown=10001:10001 /src/.next/static ./.next/static
+COPY --from=build --chown=10001:10001 /src/public ./public
+ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 PORT=3000 HOSTNAME=0.0.0.0
+EXPOSE 3000
+USER 10001:10001
+# Healthy if the home page answers with a 2xx status (uses Node's built-in fetch).
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
+  CMD node -e "fetch('http://127.0.0.1:3000/').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+ENTRYPOINT ["node", "server.js"]

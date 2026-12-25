@@ -32,6 +32,16 @@ services:
       - solstice-data:/app/data
     networks: [app]
 
+  frontend:
+    image: ${ECR_REGISTRY:?set ECR_REGISTRY}/market-intelligence-frontend:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    init: true
+    depends_on:
+      - backend          # API requests are proxied to the backend
+    expose:
+      - "3000"           # reachable only inside the compose network
+    networks: [app]
+
   caddy:
     image: caddy:2-alpine
     restart: unless-stopped

@@ -8,7 +8,7 @@ qMeridian is a Solana DEX market-analytics dashboard. It combines live pool and 
 - Runs return, direction, volatility, MFE, and MAE models over recent market features.
 - Builds combined signals by forecast horizon and stores model predictions and signals in SQLite.
 - Simulates entries and exits with estimated execution costs, take-profit, and stop-loss levels.
-- Serves the web dashboard and JSON API from one Go process.
+- Serves the JSON API from a Go process, with a Next.js dashboard on top of it (the legacy static dashboard can still be served from `WEB_DIR`).
 
 ## Data attribution and sources
 
@@ -32,7 +32,7 @@ flowchart LR
   PY --> FE["src.features.pipeline<br/>Training-aligned features"]
   FE --> W["PyTorch checkpoints<br/>inference/models.json"]
   PY --> GO
-  GO --> UI[Static web dashboard]
+  GO --> UI["Next.js dashboard<br/>(proxies /api/* to Go)"]
 ```
 
 The Go process refreshes the market snapshot every 90 seconds. A separate trade poll runs every 20 seconds, requests the interval since the last successful timestamp with a one-minute overlap, and deduplicates results. At startup it requests a one-hour trade warmup. The in-memory trade history retains 24 hours; hourly and up to 1,000 recent minute candles are kept for inference and charting. The UI consumes the Go JSON API. When `INFERENCE_URL` is configured, Go sends completed minute candles and trade-flow coverage to the Python service; the service loads the checkpoints described in `inference/models.json` and returns predictions. Signal snapshots and settled consensus outcomes are stored in SQLite at `data/signals.db` by default.
@@ -82,6 +82,8 @@ To regenerate `web/model-quality.json` for the deployed checkpoint files, make s
 PYTHONPATH=. .venv/bin/python inference/evaluate_quality.py
 ```
 
+The Next.js frontend reads the report from `public/model-quality.json`, so copy the regenerated file there after running the evaluator.
+
 The evaluator mirrors the training notebook's chronological 70/15/15 split and 60-row purge gap. Model features are passed directly; the deployed models do not use a fitted scaler. The report also records an important limitation: the training notebook contains test metrics from configuration/threshold comparisons, so this is a retrospective holdout report, not a fully untouched confirmation. For a strict final claim, freeze the model and evaluate once on a later, previously unseen period.
 
 ## Run locally
@@ -90,6 +92,7 @@ The evaluator mirrors the training notebook's chronological 70/15/15 split and 6
 
 - Go version `1.25` or newer, as declared in `go.mod`.
 - Python `3.10`.
+- Node.js and npm (for the Next.js frontend).
 - A CoinGecko Pro API key for timestamp-ranged trades and complete trade-flow features. Without it, the API still starts, but trade history and some live model signals are unavailable.
 - The model weights under `artifacts/checkpoints/` (included in this repository).
 
@@ -116,7 +119,7 @@ python -m pip install --no-cache-dir --index-url https://pypi.org/simple \
 python -m pip install --no-cache-dir -r requirements-inference.txt
 ```
 
-### 3. Start inference and the dashboard
+### 3. Start inference and the backend
 
 In terminal 1, from the repository root:
 
@@ -132,23 +135,75 @@ In terminal 2, from the repository root:
 INFERENCE_URL=http://127.0.0.1:8001 PORT=8080 WEB_DIR=./web go run .
 ```
 
-Open <http://localhost:8080>. Check <http://localhost:8080/api/health> for backend status and <http://localhost:8001/health> for the loaded models. The backend writes signal history to `data/signals.db` by default.
+Check <http://localhost:8080/api/health> for backend status and <http://localhost:8001/health> for the loaded models. The backend writes signal history to `data/signals.db` by default. With `WEB_DIR=./web`, the Go process also serves the legacy static dashboard at <http://localhost:8080>.
+
+### 4. Start the frontend
+
+In terminal 3, from the frontend directory:
+
+```sh
+npm install
+cp .env.example .env.local   # BACKEND_URL=http://localhost:8080 — address of the Go backend
+npm run dev                  # http://localhost:3000
+npm run build && npm start   # production
+```
+
+Open <http://localhost:3000>.
+
+## Frontend (Next.js)
+
+The dashboard frontend is a port of the original vanilla-JS UI (`index.html`, `app.js`, `chart.js`, `styles.css`, `faq.html`) to Next.js 15 (App Router) + React 19 + TypeScript. There are no external UI dependencies: the chart is still drawn on a canvas without any libraries.
+
+### API proxy
+
+Requests to `/api/*` are proxied to `BACKEND_URL` through `rewrites` in `next.config.mjs`, so CORS is not needed. The API address can also be overridden in the browser with `?api=https://host` (it is persisted in `localStorage`, as before).
+
+### Routes
+
+| Before (hash) | Now | File |
+| --- | --- | --- |
+| `#market` | `/` | `app/(dashboard)/page.tsx` |
+| `#pool` | `/workbench` | `app/(dashboard)/workbench/page.tsx` |
+| `#models` | `/models` | `app/(dashboard)/models/page.tsx` |
+| `faq.html` | `/faq` | `app/faq/page.tsx` |
+
+### Structure
+
+- `context/DashboardContext.tsx` — shared state (pool, overview, scanner, signals, details) and auto-refresh every 90 s (formerly `state`, `loadAll`, `loadDetail`, `selectPool`).
+- `lib/candleChart.ts` — the `CandleChart` class (formerly `chart.js`) in TypeScript, with `destroy()` for proper unmounting.
+- `lib/overlays.ts` — forecast fan, model metrics, and position overlays (formerly `buildFan` / `buildModelMetrics` / `buildOverlays`).
+- `lib/format.ts`, `lib/api.ts`, `lib/constants.ts`, `lib/types.ts` — formatters, API client, constants, and types.
+- `components/market/*`, `components/workbench/*`, `components/models/*` — screens.
+- `public/model-quality.json` — offline holdout report (loaded by the Models page).
+
+### Notes
+
+- `models.css` was not included in the original `index.html` (it held styles for the old `#predict-button` block), so it was not ported.
+- Fonts (Manrope, DM Mono) are loaded via `<link>` in `app/layout.tsx`, as in the original.
 
 ## Configuration
+
+### Backend
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `COINGECKO_PRO_API_KEY` | Read from `.env` if not exported | CoinGecko Pro trade history |
 | `INFERENCE_URL` | Disabled | Inference service URL, such as `http://127.0.0.1:8001` |
 | `PORT` | `8080` | Go HTTP server port |
-| `WEB_DIR` | `.` | Directory containing the frontend files |
+| `WEB_DIR` | `.` | Directory containing the legacy static frontend files |
 | `TRACKED_POOLS` | `1` | Number of top pools to track (1–20) |
 | `SIGNALS_DB` | `data/signals.db` | SQLite database path |
 | `MODELS_CONFIG` | `inference/models.json` | Model configuration file |
 
+### Frontend
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `BACKEND_URL` | `http://localhost:8080` | Go backend address used by the `/api/*` rewrites (set in `.env.local`) |
+
 ## API
 
-The frontend uses the same-origin API. Main endpoints:
+The frontend uses the same-origin API (proxied to the Go backend by Next.js). Main endpoints:
 
 | Method | Path | Description |
 | --- | --- | --- |
@@ -203,7 +258,8 @@ The deployed AWS resources and SSM parameter retain legacy `solstice` names to p
 ## Repository layout
 
 ```text
-web/                    Static dashboard, in-app FAQ, and holdout report
+frontend/               Next.js 15 dashboard (App Router, React 19, TypeScript)
+web/                    Legacy static dashboard, in-app FAQ, and holdout report
 main.go                 Go API, GeckoTerminal collector, and CoinGecko trade client
 inference/              FastAPI inference service, feature adapter, and quality evaluator
 src/features/           Shared feature engineering pipeline used in training and inference
