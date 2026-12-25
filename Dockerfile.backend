@@ -12,8 +12,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     && mkdir -p /app/data && chown -R 10001:10001 /app
 WORKDIR /app
 COPY --from=build --chown=10001:10001 /out/qmeridian-backend ./qmeridian-backend
-COPY --chown=10001:10001 web ./web
-ENV PORT=8080 WEB_DIR=/app/web SIGNALS_DB=/app/data/signals.db
+ENV PORT=8080 SIGNALS_DB=/app/data/signals.db
 EXPOSE 8080
 USER 10001:10001
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
