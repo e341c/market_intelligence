@@ -1481,6 +1481,13 @@ func main() {
 
 	s := &server{h: h}
 	mux := http.NewServeMux()
+	// live — relays real-time trades to browsers; only these origins may connect.
+	live := newLiveHub(env("WS_ALLOWED_ORIGINS", "http://localhost:3000"))
+	if proAPIKey != "" {
+		// one upstream connection shared by all browsers, for the tracked pools
+		go runCoinGeckoStream(context.Background(), proAPIKey, addrs, live)
+	}
+	mux.HandleFunc("GET /api/ws/trades", live.serveWS)
 	mux.HandleFunc("GET /api/health", s.health)
 	mux.HandleFunc("GET /api/overview", s.overview)
 	mux.HandleFunc("GET /api/pools", s.pools)

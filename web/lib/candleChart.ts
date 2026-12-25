@@ -96,6 +96,8 @@ export class CandleChart {
 
   // Загружает свечи и поток ордеров. flow = {bars: [{t,buy,sell}], covered_from}. keepView=true сохраняет масштаб.
   setData(candles: Candle[], tfSec: number, flow: FlowData | null, keepView: boolean): void {
+    // время последней свечи до обновления
+    const prevLast = this.candles.length ? this.candles[this.candles.length - 1].T : 0;
     this.candles = candles; this.tfSec = tfSec;
     this.flowFrom = flow?.covered_from || 0;
     // Агрегируем минутный поток в бакеты текущего таймфрейма: net = Σbuy − Σsell, vol = Σbuy + Σsell.
@@ -106,6 +108,15 @@ export class CandleChart {
     });
     this.flow = [...buckets.values()];
     if (!keepView || !this.view) this.resetView();
+    // Автоследование: если появилась новая свеча, а прежняя последняя была в окне
+    if (keepView && this.view && !this.drag && candles.length) {
+      const last = candles[candles.length - 1].T;
+      // shift = (последняя свеча + запас 8 свечей) − правый край окна
+      const shift = last + tfSec * 8 - this.view.t1;
+      if (last > prevLast && prevLast <= this.view.t1 && shift > 0) {
+        this.view = { t0: this.view.t0 + shift, t1: this.view.t1 + shift };
+      }
+    }
     this.draw();
   }
 
@@ -186,6 +197,7 @@ export class CandleChart {
     this.drawFan(g, yp);
     this.drawPosition(g, yp);
     this.drawPick(g);
+    this.drawLastPrice(g, yp);
     this.drawCross(g, pLo, pHi);
   }
 
@@ -389,6 +401,19 @@ export class CandleChart {
     if (!t) return;
     const ctx = this.ctx, x = Math.round(this.x(t + this.tfSec / 2, g)) + 0.5;
     ctx.strokeStyle = this.colors.accent; ctx.setLineDash([2, 4]); ctx.beginPath(); ctx.moveTo(x, g.price[0]); ctx.lineTo(x, g.models[1]); ctx.stroke(); ctx.setLineDash([]);
+  }
+
+  // Линия и ярлык последней цены на правой оси.
+  drawLastPrice(g: Geom, yp: (p: number) => number): void {
+    const c = this.candles[this.candles.length - 1];
+    if (!c) return;
+    const ctx = this.ctx, y = Math.round(yp(c.C)) + 0.5; // +0.5 — чёткая линия в 1px
+    if (y < g.price[0] || y > g.price[1]) return; // цена вне панели
+    const color = c.C >= c.O ? this.colors.buy : this.colors.sell;
+    ctx.strokeStyle = color; ctx.lineWidth = 1; ctx.setLineDash([2, 3]);
+    ctx.beginPath(); ctx.moveTo(g.L, y); ctx.lineTo(g.L + g.W, y); ctx.stroke(); ctx.setLineDash([]);
+    ctx.fillStyle = color; ctx.fillRect(g.L + g.W + 1, y - 8, CHART_PAD.r - 2, 16);
+    ctx.fillStyle = this.colors.bg; ctx.textAlign = 'left'; ctx.fillText(fmtPx(c.C), g.L + g.W + 5, y + 4);
   }
 
   // Перекрестие и подсказка: время, OHLC, объём, чистый поток под курсором.

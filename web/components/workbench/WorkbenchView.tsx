@@ -11,6 +11,9 @@ import { buildOverlays, type OverlayInput } from '@/lib/overlays';
 import type { Candle, Dict, FlowData } from '@/lib/types';
 import { ExecutionBody, Hero, OutlookBody, OutlookNote, StrengthBody } from './Analytics';
 import { Simulator } from './Simulator';
+import { LiveTrades } from './LiveTrades';
+import { mergeFlow, mergeLive } from '@/lib/liveCandles';
+import type { LiveTrade } from '@/hooks/useLiveTrades';
 
 export function WorkbenchView() {
   const { pool, detail, signals, overview, tick, loadingDetail } = useDashboard();
@@ -49,6 +52,38 @@ export function WorkbenchView() {
   const latest = useRef(overlayInput);
   latest.current = overlayInput;
 
+  // История REST для текущих пула и таймфрейма
+  const baseRef = useRef<{ pool: string; candles: Candle[]; sec: number; flow: FlowData | null; at: number } | null>(null);
+  // Живые сделки пула; ключ Map убирает повторы после переподключения
+  const liveRef = useRef({ pool: '', trades: new Map<string, LiveTrade>() });
+
+  // Объединяет историю со сделками и рисует график; keep=true сохраняет масштаб.
+  const draw = useCallback((keep: boolean) => {
+    const base = baseRef.current, chart = chartRef.current;
+    if (!base || !chart) return;
+    const trades = liveRef.current.pool === base.pool ? Array.from(liveRef.current.trades.values()) : [];
+    const cs = mergeLive(base.candles, trades, base.sec, base.at);
+    chart.over = buildOverlays({ ...latest.current, candles: cs }); // до setData
+    chart.setData(cs, base.sec, mergeFlow(base.flow, trades, base.at), keep);
+    setCandles(cs);
+  }, []);
+
+  // Принимает пачку сделок от LiveTrades.
+  const onTrades = useCallback((batch: LiveTrade[]) => {
+    if (liveRef.current.pool !== pool) liveRef.current = { pool, trades: new Map() };
+    const m = liveRef.current.trades;
+    let added = false;
+    for (const t of batch) {
+      if (t.pool !== pool) continue; // остатки предыдущего пула
+      const key = `${t.hash}|${t.kind}|${t.usd}`;
+      if (m.has(key)) continue;      // повтор после переподключения
+      m.set(key, t); added = true;
+      if (m.size > 5000) m.delete(m.keys().next().value!); // ограничиваем память
+    }
+    // хук отдаёт пачки не чаще 4 раз в секунду — рисуем сразу, отдельный таймер не нужен
+    if (added) draw(true);
+  }, [pool, draw]);
+
   // Создаём график один раз при монтировании и уничтожаем при размонтировании.
   useEffect(() => {
     const chart = new CandleChart(canvasRef.current!);
@@ -66,9 +101,10 @@ export function WorkbenchView() {
     if (!pool) return;
     const key = `${pool}|${tf}`, keep = prevKey.current === key; // тот же пул и таймфрейм = это автообновление
     prevKey.current = key;
+    if (!keep) baseRef.current = null; // не рисуем историю старого пула/таймфрейма
     const c = TF[tf], req = ++reqRef.current;
     const q = new URLSearchParams({ timeframe: c.tf, aggregate: String(c.agg), limit: String(c.limit) });
-    setChartLoading(true);
+    if (!keep) setChartLoading(true); // при автообновлении не перекрываем живой график
     (async () => {
       try {
         const [oh, flow] = await Promise.all([
@@ -77,19 +113,15 @@ export function WorkbenchView() {
         ]);
         if (req !== reqRef.current) return; // пришёл устаревший ответ
         const cs: Candle[] = oh.candles.map((x: Dict) => ({ T: x.t, O: x.o, H: x.h, L: x.l, C: x.c, V: x.v }));
-        setCandles(cs); setChartLoaded(true);
-        const chart = chartRef.current;
-        if (chart) {
-          // Оверлеи нужны до setData: веер определяет правый отступ при сбросе масштаба.
-          chart.over = buildOverlays({ ...latest.current, candles: cs });
-          chart.setData(cs, c.sec, flow, keep);
-        }
+        baseRef.current = { pool, candles: cs, sec: c.sec, flow, at: Date.now() };
+        setChartLoaded(true);
+        draw(keep); // объединяет с живыми сделками, строит оверлеи и вызывает setData
         setChartNote(flow ? 'Click a candle to choose the entry. Wheel to zoom, drag to pan. Net flow is shown where trade history is complete.' : 'Order-flow history unavailable.');
       } catch (e) {
         if (req === reqRef.current) setChartNote(`Chart unavailable: ${(e as Error).message}`);
       } finally { if (req === reqRef.current) setChartLoading(false); }
     })();
-  }, [pool, tf, tick]);
+  }, [pool, tf, tick, draw]);
 
   // Любое изменение данных/позиции перерисовывает оверлеи графика.
   useEffect(() => { chartRef.current?.setOverlays(buildOverlays(overlayInput)); });
@@ -181,6 +213,8 @@ export function WorkbenchView() {
           {busyDetail && <BlockLoader label="model outlook" />}
         </article>
       </div>
+      {/* Живые сделки выбранного пула; не рендерим, пока пул не выбран */}
+      {pool && <LiveTrades pool={pool} onTrades={onTrades} />}
     </section>
   );
 }
