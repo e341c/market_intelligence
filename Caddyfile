@@ -1,6 +1,12 @@
 {$DOMAIN_NAME} {
     # compress responses
     encode zstd gzip
-    # Next.js serves the pages and forwards /api/* to backend:8080
-    reverse_proxy frontend:3000
+    # WebSocket идёт напрямую в Go
+    handle /api/ws/* {
+        reverse_proxy backend:8080
+    }
+    # всё остальное — в Next.js (он проксирует /api/* в backend:8080)
+    handle {
+        reverse_proxy frontend:3000
+    }
 }
