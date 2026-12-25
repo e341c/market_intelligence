@@ -16,3 +16,5 @@ solstice-backend
 *.db-shm
 *.db-wal
 README.md
+node_modules
+.next
