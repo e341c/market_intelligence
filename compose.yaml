@@ -26,7 +26,7 @@ services:
       POOL_ADDRESSES: ${POOL_ADDRESSES:?POOL_ADDRESSES is not set}
       TRACKED_POOLS: ${TRACKED_POOLS:-1}
       SIGNALS_DB: /app/data/signals.db
-      WS_ALLOWED_ORIGINS: ${WS_ALLOWED_ORIGINS:-http://localhost:3000}
+      WS_ALLOWED_ORIGINS: https://${DOMAIN_NAME:?DOMAIN_NAME is not set}
     expose:
       - "8080"
     volumes:
