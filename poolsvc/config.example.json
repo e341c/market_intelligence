@@ -1,0 +1,21 @@
+{
+  "rpc_http": "https://ВАШ-ПРОВАЙДЕР",
+  "rpc_ws": "wss://ВАШ-ПРОВАЙДЕР",
+
+  "pool": "АДРЕС_ПУЛА",
+  "base_vault": "VAULT_БАЗОВОГО_ТОКЕНА",
+  "quote_vault": "VAULT_USDC",
+  "quote_usd": 1,
+
+  "source": "rpc/logs",
+
+  "pool_fee": 0.0004,
+  "backfill_hours": 1,
+  "base_decimals": 9,
+  "quote_decimals": 6,
+  "listen": "127.0.0.1:8090",
+  "data_dir": "data",
+  "poll_seconds": 5,
+  "backfill_limit": 100,
+  "requests_per_s": 5
+}

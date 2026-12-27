@@ -7,3 +7,4 @@ qmeridian-backend
 **/node_modules
 /web/next-env.d.ts
 /web/.next
+/server/data/

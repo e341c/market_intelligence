@@ -22,6 +22,9 @@ jobs:
       - name: Build Go API
         working-directory: server
         run: go build -trimpath -o /tmp/qmeridian-backend .
+      - name: Test poolsvc
+        working-directory: poolsvc
+        run: go test ./... && go build -trimpath ./...
       - uses: actions/setup-python@v5
         with:
           python-version: "3.10"
@@ -50,6 +53,13 @@ jobs:
         with:
           context: ./server
           file: Dockerfile.backend
+          platforms: linux/amd64
+          push: false
+      - name: Build poolsvc container
+        uses: docker/build-push-action@v6
+        with:
+          context: ./poolsvc
+          file: Dockerfile.poolsvc
           platforms: linux/amd64
           push: false
       - name: Build CPU inference container
@@ -108,6 +118,16 @@ jobs:
           tags: ${{ steps.registry.outputs.url }}/market-intelligence-backend:${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           cache-from: type=gha,scope=backend
           cache-to: type=gha,mode=max,scope=backend
+      - name: Build and push poolsvc image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./poolsvc
+          file: Dockerfile.poolsvc
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.registry.outputs.url }}/market-intelligence-poolsvc:${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          cache-from: type=gha,scope=poolsvc
+          cache-to: type=gha,mode=max,scope=poolsvc
       - name: Build and push Python inference image
         uses: docker/build-push-action@v6
         with:
