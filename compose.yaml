@@ -11,6 +11,27 @@ services:
       retries: 4
     networks: [app]
 
+  poolsvc:
+    image: ${ECR_REGISTRY:?set ECR_REGISTRY}/market-intelligence-poolsvc:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    init: true
+    environment:
+      POOLSVC_LISTEN: "0.0.0.0:8090"   # иначе backend не достучится до poolsvc
+    expose:
+      - "8090"                   # только внутри сети compose
+    volumes:
+      - poolsvc-data:/app/data
+      - type: bind
+        source: /etc/poolsvc/config.json   # ваш config.json на EC2
+        target: /app/config.json
+        read_only: true
+        bind:
+          create_host_path: false          # нет файла - ошибка, а не пустая папка
+    logging:
+      driver: json-file
+      options: { max-size: "20m", max-file: "3" }
+    networks: [app]
+
   backend:
     image: ${ECR_REGISTRY:?set ECR_REGISTRY}/market-intelligence-backend:${IMAGE_TAG:-latest}
     restart: unless-stopped
@@ -18,11 +39,14 @@ services:
     depends_on:
       inference:
         condition: service_healthy
+      poolsvc:
+        condition: service_started
     environment:
       PORT: "8080"
       WEB_DIR: /app/web
       INFERENCE_URL: http://inference:8001
-      COINGECKO_PRO_API_KEY: ${COINGECKO_PRO_API_KEY:?set COINGECKO_PRO_API_KEY in the EC2 environment file}
+      POOLSVC_URL: http://poolsvc:8090
+      POOL_FEE: "0.0004"
       POOL_ADDRESSES: ${POOL_ADDRESSES:?POOL_ADDRESSES is not set}
       TRACKED_POOLS: ${TRACKED_POOLS:-1}
       SIGNALS_DB: /app/data/signals.db
@@ -63,6 +87,7 @@ services:
 
 volumes:
   solstice-data:
+  poolsvc-data:
   caddy-data:
   caddy-config:
 

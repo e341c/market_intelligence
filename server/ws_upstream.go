@@ -1,3 +1,4 @@
+// Deprecated
 // CoinGecko WebSocket client: OnchainTrade (G2) channel -> liveHub.
 package main
 

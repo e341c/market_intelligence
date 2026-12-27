@@ -1,4 +1,4 @@
-// WebSocket server that fans CoinGecko trades out to browsers (GET /api/ws/trades[?pool=addr]).
+// WebSocket server that fans poolsvc trades out to browsers (GET /api/ws/trades[?pool=addr]).
 package main
 
 import (
@@ -70,7 +70,7 @@ type liveHub struct {
 	mu       sync.Mutex
 	clients  map[*liveClient]bool
 	history  []liveMsg // last liveHistory trades, oldest first
-	upstream bool      // true while the CoinGecko feed is subscribed
+	upstream bool      // true while the poolsvc feed is connected
 	upgrader websocket.Upgrader
 }
 

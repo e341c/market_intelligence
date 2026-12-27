@@ -22,19 +22,13 @@ const (
 	maxTimeoutMin = 240
 )
 
-// minuteCandles возвращает минутные свечи пула из кэша (тот же ключ, что у /api/pools/{a}/ohlcv?timeframe=minute&limit=1000),
+// minuteCandles возвращает минутные свечи пула, построенные из сделок,
 // поэтому график и симулятор всегда видят одни и те же свечи.
-func (s *server) minuteCandles(ctx context.Context, addr string) ([]Candle, error) {
-	key := fmt.Sprintf("%s|minute|1|%d", addr, maxCandlesToSend)
-	if c, ok := s.h.cacheGet(key); ok {
-		return c, nil
+func (s *server) minuteCandles(_ context.Context, addr string) ([]Candle, error) {
+	if addr != s.h.src.pool {
+		return nil, fmt.Errorf("пул не отслеживается")
 	}
-	c, err := s.h.g.fetchOHLCV(ctx, addr, "minute", 1, maxCandlesToSend)
-	if err != nil {
-		return nil, err
-	}
-	s.h.cacheSet(key, c)
-	return c, nil
+	return s.h.src.candles(60, maxCandlesToSend), nil
 }
 
 // flowSeries - минутные покупки/продажи пула и граница полноты данных.

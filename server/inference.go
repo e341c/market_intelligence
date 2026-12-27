@@ -537,8 +537,8 @@ func (s *server) predictNow(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 	if len(data) == 1 && req.Pool != "" && req.Pool != "all" {
-		if fresh, err := s.h.g.fetchOHLCV(ctx, req.Pool, "minute", 1, maxCandlesToSend); err == nil && len(fresh) > 0 {
-			data[0].Minute = fresh
+		if fresh := s.h.src.candles(60, maxCandlesToSend); len(fresh) > 0 {
+			data[0].Minute = fresh // самые свежие свечи из сделок
 		}
 	}
 	now := time.Now()
