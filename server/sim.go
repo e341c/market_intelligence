@@ -17,7 +17,7 @@ import (
 
 const (
 	// defaultTimeoutMin - максимальное время удержания позиции по умолчанию, минут.
-	defaultTimeoutMin = 15
+	defaultTimeoutMin = 5
 	// maxTimeoutMin - верхняя граница таймаута.
 	maxTimeoutMin = 240
 )

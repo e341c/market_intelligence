@@ -31,7 +31,7 @@ const (
 	// syncInterval — как часто забираем новые сделки из poolsvc.
 	syncInterval = 5 * time.Second
 	// defaultFeeBps — pool fee in basis points (25 bps = 0.25%) used by the simulator.
-	defaultFeeBps = 25.0
+	defaultFeeBps = 4.0
 	// momentumBars — how many hourly bars back the price momentum is computed over.
 	momentumBars = 6
 	// volWindowBars — window (in hourly bars) used to estimate σ of hourly returns.
