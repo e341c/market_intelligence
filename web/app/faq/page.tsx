@@ -39,7 +39,7 @@ export default function FaqPage() {
             <h2>Market data and order flow</h2>
             <details open>
               <summary>What data does the dashboard use?</summary>
-              <p>Pool discovery, pool market statistics, and OHLCV candles come from the GeckoTerminal API. Timestamped buys and sells come from the CoinGecko Pro Onchain API. <a href="https://www.coingecko.com/en/api" target="_blank" rel="noopener noreferrer">Data provided by CoinGecko</a>. qMeridian computes its own features, forecasts, consensus signals, and simulations from these inputs; this attribution does not imply CoinGecko endorsement.</p>
+              <p>Pool discovery, pool market statistics, and OHLCV candles come from the Orca API. Timestamped buys and sells come from the Orca Pool via RPC. <a href="https://www.orca.so/pools" target="_blank" rel="noopener noreferrer">Data provided by Orca</a>. qMeridian computes its own features, forecasts, consensus signals, and simulations from these inputs; this attribution does not imply Orca endorsement.</p>
               <p>The inference service uses the same minute-based feature builder as model training. Predictions use completed minute candles, not the unfinished current candle.</p>
             </details>
             <details>
@@ -183,7 +183,7 @@ export default function FaqPage() {
             </ul>
             <Link className="faq-back" href="/workbench">← Back to the Workbench</Link>
           </section>
-          <footer className="foot"><a href="https://www.coingecko.com/en/api" target="_blank" rel="noopener noreferrer">Data provided by CoinGecko</a>. Pool snapshots and OHLCV are sourced from GeckoTerminal; timestamped trades use the CoinGecko Pro Onchain API. qMeridian is an independent application and is not endorsed by CoinGecko.</footer>
+          <footer className="foot"><a href="https://www.orca.so/pools" target="_blank" rel="noopener noreferrer">Data provided by Orca</a>. Pool snapshots and OHLCV are sourced from Orca; timestamped trades use the Orca Pool via RPC. qMeridian is an independent application and is not endorsed by Orca.</footer>
   
       </main>
     </>

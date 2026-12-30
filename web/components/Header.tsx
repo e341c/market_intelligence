@@ -12,9 +12,8 @@ const TABS = [
   { href: '/faq', label: 'FAQ' },
 ];
 
-// Ссылка на источник данных (требование атрибуции CoinGecko).
 function Attribution() {
-  return <a className="attribution-link" href="https://www.coingecko.com/en/api" target="_blank" rel="noopener noreferrer">Powered by CoinGecko</a>;
+  return <a className="attribution-link" href="https://www.orca.so/pools" target="_blank" rel="noopener noreferrer">Powered by Orca</a>;
 }
 
 // Правая часть шапки дашборда: атрибуция, выбор пула, бейдж статуса.

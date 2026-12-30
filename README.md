@@ -14,9 +14,9 @@ qMeridian is a Solana DEX market-analytics dashboard. It combines live pool and 
 
 **[Powered by CoinGecko](https://www.coingecko.com/en/api).** The running dashboard displays this linked attribution in the persistent application header; it is set in a legible 11 px font. The footer and FAQ also identify the specific data sources. qMeridian uses:
 
-- **Pool discovery and market snapshots:** GeckoTerminal's Solana Onchain API, including pool name/address, price, liquidity, volume, transaction counts, and price changes.
-- **OHLCV:** GeckoTerminal pool OHLCV endpoints, requested as minute and hourly candles in USD.
-- **Timestamped trades:** CoinGecko Pro Onchain API's time-range trade endpoint, with cursor pagination. Set `COINGECKO_PRO_API_KEY` to enable this source.
+- **Pool discovery and market snapshots:** Orca's Solana Onchain API, including pool name/address, price, liquidity, volume, transaction counts, and price changes.
+- **OHLCV:** Orca pool OHLCV endpoints, requested as minute and hourly candles in USD.
+- **Timestamped trades:** Orca Pool via RPC's time-range trade endpoint, with cursor pagination. Set `COINGECKO_PRO_API_KEY` to enable this source.
 - **Derived values:** qMeridian computes indicators, features, forecasts, consensus scores, and simulations from those inputs. Those are qMeridian outputs, not data supplied or endorsed by CoinGecko.
 
 See the [CoinGecko API terms](https://www.coingecko.com/en/api_terms) and [API documentation](https://docs.coingecko.com/reference/introduction) for source terms and endpoint details.
@@ -25,8 +25,8 @@ See the [CoinGecko API terms](https://www.coingecko.com/en/api_terms) and [API d
 
 ```mermaid
 flowchart LR
-  GT["GeckoTerminal API<br/>Pools + OHLCV"] --> GO[Go collector and JSON API]
-  CG["CoinGecko Pro Onchain API<br/>Timestamped trades"] --> GO
+  GT["Orca API<br/>Pools + OHLCV"] --> GO[Go collector and JSON API]
+  CG["Orca Pool via RPC<br/>Timestamped trades"] --> GO
   GO --> DB[("SQLite<br/>Model and consensus history")]
   GO --> PY[Python FastAPI inference]
   PY --> FE["src.features.pipeline<br/>Training-aligned features"]
@@ -41,7 +41,7 @@ The Go process refreshes the market snapshot every 90 seconds. A separate trade 
 
 ### Collection and feature engineering
 
-The live collector discovers the top pools by 24-hour volume from GeckoTerminal, fetches their market data and OHLCV, and fetches trades by pool and time range from CoinGecko Pro. Missing trade history is kept distinct from a verified zero-trade interval so incomplete flow data does not silently become a zero signal.
+The live collector discovers the top pools by 24-hour volume from Orca, fetches their market data and OHLCV, and fetches trades by pool and time range from CoinGecko Pro. Missing trade history is kept distinct from a verified zero-trade interval so incomplete flow data does not silently become a zero signal.
 
 Training and inference share `src.features.pipeline.build_features(ohlcv, trades)`. It aligns timestamps to UTC minute buckets, sorts and deduplicates candles, computes price/volume/time/volatility features, aligns trades to the candle grid, fills verified quiet minutes, and computes flow features. `inference/features.py` adapts live API payloads to that same builder and returns features in the exact order requested by each model in `inference/models.json`.
 
@@ -260,7 +260,7 @@ The deployed AWS resources and SSM parameter retain legacy `solstice` names to p
 ```text
 frontend/               Next.js 15 dashboard (App Router, React 19, TypeScript)
 web/                    Legacy static dashboard, in-app FAQ, and holdout report
-main.go                 Go API, GeckoTerminal collector, and CoinGecko trade client
+main.go                 Go API, Orca collector, and CoinGecko trade client
 inference/              FastAPI inference service, feature adapter, and quality evaluator
 src/features/           Shared feature engineering pipeline used in training and inference
 src/labels/             Future return, direction, volatility, MFE, and MAE targets
