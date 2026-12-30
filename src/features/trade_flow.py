@@ -47,17 +47,17 @@ def add_flow_features(
     )
     
 
-    # Rolling trade flow
+    # Минуты с ненулевым объёмом сделок; NaN сохраняется для дыр
+    active = (total > 0).astype(float).where(total.notna())
+
     for window in windows:
+        # Суммы покупок и продаж за окно
         rolling_buy = buy.rolling(window).sum()
         rolling_sell = sell.rolling(window).sum()
-
-        rolling_total = rolling_buy + rolling_sell
-
-        df[f"tfi_{window}m"] = (
-            (rolling_buy - rolling_sell)
-            / rolling_total.replace(0, np.nan)
-        )
+        # tfi = (buy - sell) / (buy + sell)
+        tfi = (rolling_buy - rolling_sell) / (rolling_buy + rolling_sell)
+        # Окно без единой сделки: нейтральное значение 0
+        df[f"tfi_{window}m"] = tfi.mask(active.rolling(window).sum() == 0, 0.0)
 
     return df
 

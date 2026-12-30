@@ -1,19 +1,23 @@
 import numpy as np
 import pandas as pd
 
-HORIZONS = (5, 10, 15, 30, 60)
+from src.features.windows import WINDOWS
 
-CLASSIFICATION_THRESHOLDS = {
-    1: 0.002,
-    3: 0.0025,
-    5: 0.003,
-    10: 0.004,
-    15: 0.005,
-    30: 0.007,
-    60: 0.01,
-}
+HORIZONS = WINDOWS
 
 MIN_VOL_HORIZON = 2
+
+VOL_LOOKBACK = 1440   # past minutes used to estimate volatility (24 hours)
+THRESHOLD_K = 0.5     # larger k = fewer +1/-1 labels, more 0
+MIN_THRESHOLD = 0.0011  # never label a move smaller than the trading cost (11 bps)
+
+
+def auto_threshold(close: pd.Series, horizon: int) -> pd.Series:
+    """Per-row direction threshold: max(k * sigma_1m * sqrt(horizon), cost)."""
+    returns_1m = np.log(close / close.shift(1))            # log(close[t] / close[t-1])
+    sigma = returns_1m.rolling(VOL_LOOKBACK, min_periods=VOL_LOOKBACK).std()  # past only
+    threshold = THRESHOLD_K * sigma * np.sqrt(horizon)     # volatility grows with sqrt(time)
+    return threshold.clip(lower=MIN_THRESHOLD)             # NaN during the first 24 hours
 
 
 def _future_rolling(
@@ -50,7 +54,6 @@ def _future_rolling(
 def add_targets(
     df: pd.DataFrame,
     horizons: tuple[int, ...] = HORIZONS,
-    thresholds: dict[int, float] = CLASSIFICATION_THRESHOLDS,
     pool_col: str = "pool_address",
 ) -> pd.DataFrame:
 
@@ -151,25 +154,15 @@ def add_targets(
         if horizon >= MIN_VOL_HORIZON:
             df[f"target_future_volatility_{horizon}m"] = future_vol
 
-        # 5. Direction classification
-        threshold = thresholds[horizon]
+        # 5. Direction classification with an automatic threshold, separately per pool
+        threshold = pd.Series(np.nan, index=df.index, dtype=float)
+        for indices in groups:
+            threshold.loc[indices] = auto_threshold(df.loc[indices, "close"], horizon)
 
-        df[f"target_direction_{horizon}m"] = np.select(
-            [
-                returns > threshold,
-                returns < -threshold,
-            ],
-            [
-                1,
-                -1,
-            ],
-            default=0,
-        )
+        direction = np.select([returns > threshold, returns < -threshold], [1.0, -1.0], default=0.0)
 
-        # Incomplete future windows must not become Neutral.
-        df.loc[
-            returns.isna(),
-            f"target_direction_{horizon}m"
-        ] = np.nan
+        # Unknown future or unknown volatility must stay NaN, not Neutral
+        known = returns.notna() & threshold.notna()
+        df[f"target_direction_{horizon}m"] = pd.Series(direction, index=df.index).where(known)
 
     return df
